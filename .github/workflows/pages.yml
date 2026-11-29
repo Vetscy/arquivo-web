@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'index.html'
       - 'web/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
@@ -14,11 +15,28 @@ permissions:
   id-token: write
 
 concurrency:
-  group: github-pages
+  group: arquivo-web-pages-workflow
   cancel-in-progress: false
 
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    permissions:
+      pages: read
+    outputs:
+      build_type: ${{ steps.settings.outputs.build_type }}
+    steps:
+      - name: Consultar a origem de publicação do Pages
+        id: settings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)
+          echo "build_type=$build_type" >> "$GITHUB_OUTPUT"
+
   pages:
+    needs: source
+    if: needs.source.outputs.build_type == 'workflow'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

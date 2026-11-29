@@ -13,7 +13,7 @@ Interface em português para gerar cópias offline de sites públicos. O GitHub 
    git remote add origin https://github.com/USUARIO/REPOSITORIO.git
    git push -u origin main
    ```
-2. No repositório, abra **Settings → Pages** e escolha **GitHub Actions** em **Source**. Se o primeiro push ocorreu antes dessa configuração, execute **Actions → Publicar interface no GitHub Pages → Run workflow**. O endereço publicado aparece em **Settings → Pages**.
+2. No repositório, abra **Settings → Pages** e escolha **Deploy from a branch → main → / (root)** ou **GitHub Actions** em **Source**. No modo GitHub Actions, se o primeiro push ocorreu antes dessa configuração, execute **Actions → Publicar interface no GitHub Pages → Run workflow**. O endereço publicado aparece em **Settings → Pages**.
 3. Crie um token fine-grained com acesso só a esse repositório. Nas permissões de repositório, selecione **Actions: Read and write**, **Checks: Read-only** e **Contents: Read-only**. Em organizações, pode ser necessário aguardar a aprovação do token.
 4. Na página publicada, clique em **Conectar GitHub** e informe o repositório e o token. O token fica em memória na aba e é enviado apenas à API do GitHub. Ao recarregar a página, será necessário reconectar.
 
