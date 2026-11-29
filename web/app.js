@@ -78,9 +78,18 @@ async function api(path, options = {}, credentials = connection) {
 }
 
 function syncManualRepo() {
-  const repo = connection?.repo || repoCandidate();
-  get("manual-guide").hidden = !repo;
-  if (repo) get("manual-link").href = `https://github.com/${repo}/actions/workflows/${workflow}`;
+  const knownRepo = connection?.repo || repoCandidate();
+  get("manual-repo-field").hidden = Boolean(knownRepo);
+  get("start-label").textContent = connection ? "Iniciar captura" : "Continuar pelo GitHub";
+  const link = get("manual-link");
+  try {
+    const repo = normalizeRepo(knownRepo || get("manual-repo").value);
+    link.href = `https://github.com/${repo}/actions/workflows/${workflow}`;
+    link.hidden = false;
+  } catch {
+    link.removeAttribute("href");
+    link.hidden = true;
+  }
 }
 
 function syncManualOptions() {
@@ -94,6 +103,7 @@ function syncManualOptions() {
 }
 
 get("manual-guide").addEventListener("toggle", syncManualOptions);
+get("manual-repo").addEventListener("input", syncManualRepo);
 get("capture-form").addEventListener("input", syncManualOptions);
 get("capture-form").addEventListener("change", syncManualOptions);
 syncManualRepo();
@@ -263,15 +273,19 @@ function stopWatching() {
 get("capture-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   message("form-error");
-  if (!connection) {
-    openConnection();
-    return;
-  }
   const credentials = connection;
   const button = get("start");
-  button.disabled = true;
   try {
     const request = captureRequest();
+    if (!credentials) {
+      get("manual-guide").open = true;
+      syncManualOptions();
+      const field = get("manual-options");
+      field.focus();
+      field.select();
+      return;
+    }
+    button.disabled = true;
     const response = await dispatch(request, credentials);
     if (credentials !== connection) return;
     message("activity-error");
