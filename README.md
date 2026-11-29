@@ -23,7 +23,7 @@ Para iniciar e acompanhar a captura diretamente no painel, use a conexão opcion
 ## Capturar e baixar
 
 - **Automática** usa a versão online e tenta recuperar uma cópia arquivada quando o site estiver fora do ar. **Site online** usa a versão atual. **Wayback** começa pelo Internet Archive e aceita uma data aproximada.
-- A descoberta ampliada usa sitemaps, feeds, a API pública do WordPress, referências explícitas a arquivos e source maps publicados. A renderização usa Chromium no runner para páginas que dependem de JavaScript. A captura trabalha com páginas e recursos públicos que você tem autorização para copiar.
+- A descoberta ampliada usa sitemaps, feeds, a API pública do WordPress, referências explícitas a arquivos e source maps publicados. O Chromium vem selecionado nas novas capturas online e roda no GitHub. A cópia inclui módulos JavaScript, modelos 3D referenciados e respostas públicas observadas durante a abertura da página. A captura trabalha com páginas e recursos públicos que você tem autorização para copiar.
 - O painel **Atividade** consulta o progresso, o log e o resultado no GitHub. **Parar captura** inicia um segundo workflow curto para solicitar uma parada que preserve a cópia parcial. A solicitação pode aguardar um runner livre.
 - Em **Histórico**, abra uma execução e clique em **Retomar** para reaproveitar o pacote anterior. O pacote precisa estar disponível e pertencer ao mesmo domínio. A retomada reutiliza HTML e arquivos já capturados quando disponíveis.
 - O botão **Baixar ZIP** aponta para o artefato do GitHub. O GitHub pode pedir login para baixá-lo. Os artefatos são guardados por até 14 dias, conforme a política do repositório.
@@ -43,5 +43,7 @@ As chaves adicionais são `wide`, `deep`, `render`, `fallback`, `unlimited`, `de
 ## Abrir a cópia offline
 
 Extraia o arquivo `site.zip` baixado. A pasta inclui o relatório `_relatorio.txt`, os arquivos do site e um servidor local simples para servir os links e recursos da cópia. Com Python 3.9 ou mais novo instalado, abra `INICIAR_SITE.bat` no Windows ou rode `sh INICIAR_SITE.sh` no macOS e Linux.
+
+O servidor local abre a página solicitada. O relatório identifica recursos que falharam, limites atingidos e dependências dinâmicas. Requisições GET capturadas (como uma textura já gerada) podem ser reproduzidas offline. Criar novas combinações em uma API exige o serviço original ou uma implementação local.
 
 O pacote contém os arquivos públicos entregues ao navegador. Recursos externos indisponíveis, serviços de autenticação e funções que dependem do backend original podem ficar incompletos. A opção de sessão offline inclui uma página independente, `DEMONSTRACAO_LOCAL.html`, com perfis fictícios. Para adicioná-la a uma cópia existente, copie `web/demo.html` para a raiz da cópia com esse nome.

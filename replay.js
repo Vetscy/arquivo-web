@@ -30,6 +30,17 @@ function replayCapturedResponses(files, source) {
     return open.call(this, method, method.toUpperCase() === "GET" ? local(url) : url, ...args);
   };
 
+  window.Audio = new Proxy(window.Audio, {
+    construct(target, args, constructor) {
+      if (args.length) args[0] = local(args[0]);
+      return Reflect.construct(target, args, constructor);
+    },
+    apply(target, receiver, args) {
+      if (args.length) args[0] = local(args[0]);
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+
   const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
   Object.defineProperty(HTMLImageElement.prototype, "src", {
     ...src,

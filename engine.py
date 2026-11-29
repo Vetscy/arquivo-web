@@ -426,7 +426,7 @@ class SiteDownloader:
             if local in self.written:
                 self.assets[url] = local
                 return local
-            if self.resume and posixpath.splitext(local)[1]:
+            if self.resume and url not in self.pending_responses and posixpath.splitext(local)[1]:
                 full = os.path.join(self.out, *local.split("/"))
                 if os.path.isfile(full) and os.path.getsize(full) > 0:
                     self.assets[url] = local
@@ -465,6 +465,15 @@ class SiteDownloader:
             data = self.css(text, url, local).encode("utf-8")
         else:
             data = r.content
+        if local.lower().endswith(".gltf"):
+            try:
+                model = json.loads(data)
+                for ref in model.get("images", []) + model.get("buffers", []):
+                    if isinstance(ref.get("uri"), str):
+                        ref["uri"] = self.ref(ref["uri"], url, local)
+                data = json.dumps(model).encode("utf-8")
+            except (ValueError, TypeError, AttributeError):
+                self.limitations.add("Modelo glTF inválido: " + url)
         if not self.write(local, data):
             self.assets[url] = None
             if not guess:
@@ -554,15 +563,15 @@ class SiteDownloader:
             if self.stop.is_set() or self.guess_budget <= 0:
                 break
             s = m.group(1)
-            if s in seen or len(s) > 300 or not s.startswith(("/", "./", "../", "http://", "https://")):
+            if s in seen or len(s) > 300:
                 continue
             seen.add(s)
             if s.startswith("//") or s.lower().startswith("http"):
                 cands = [urljoin(js_url, s)]
             elif s.startswith("/"):
-                cands = [urljoin(self.start, s)]
+                cands = [urljoin(js_url, s)]
             else:
-                cands = [urljoin(js_url, s), urljoin(self.start, "/" + s.lstrip("./"))]
+                cands = [urljoin(js_url, s)]
             for c in dict.fromkeys(cands):
                 c = urldefrag(c)[0]
                 if urlparse(c).scheme not in ("http", "https") or any(h in c for h in IGNORE_HOSTS):
@@ -762,7 +771,10 @@ class SiteDownloader:
 
     def route_browser(self, route):
         request = route.request
-        if self.stop.is_set() or request.method not in ("GET", "HEAD") or TRAP_RE.search(request.url):
+        if request.method not in ("GET", "HEAD"):
+            self.limitations.add("O aplicativo utiliza operações de servidor além de GET/HEAD: " + urlparse(request.url).netloc)
+            return route.abort()
+        if self.stop.is_set() or TRAP_RE.search(request.url):
             return route.abort()
         if request.resource_type == "document" and not self.same_site(urlparse(request.url).netloc):
             return route.abort()
@@ -894,11 +906,46 @@ class SiteDownloader:
             lp = self.asset(absu)
             tag[attr] = (self.rel(local, lp) + frag) if lp else absu
 
+    def model_variants(self, script, base, catalogs):
+        """Expande caminhos de modelos com uma única opção enumerada nos dados da página."""
+        pattern = r"`((?:/|https?://)[^\s`${}]*?)\$\{[\w$.]+\.([\w$]+)\}([^\s`${}]*\.(?:obj|glb|gltf))`"
+        for prefix, field, suffix in re.findall(pattern, script, re.I):
+            for options in catalogs.get(field, ()):
+                if self.stop.is_set():
+                    return
+                self.asset(urljoin(base, prefix + options + suffix), quiet=True)
+
+    @staticmethod
+    def model_catalogs(soup):
+        catalogs = {}
+        decoder = json.JSONDecoder()
+        for tag in soup.find_all("script", src=False):
+            text = (tag.string or "").strip()
+            match = re.match(r"(?:\s*(?:const|var|let)\s+)?[\w.$]+\s*=\s*(?=\{)", text)
+            if not match and tag.get("type") != "application/json":
+                continue
+            try:
+                data, _ = decoder.raw_decode(text[match.end():] if match else text)
+            except (ValueError, RecursionError):
+                continue
+            pending = [data]
+            while pending:
+                item = pending.pop()
+                if not isinstance(item, dict):
+                    continue
+                for key, group in item.items():
+                    if isinstance(group, dict):
+                        pending.append(group)
+                        if 0 < len(group) <= 100 and all(isinstance(v, dict) for v in group.values()):
+                            catalogs.setdefault(key, set()).update(v for v in group if re.fullmatch(r"[\w-]{1,80}", v))
+        return catalogs
+
     def localize_modules(self, soup, base, page):
         """Mantém a resolução dos módulos por documento, inclusive aliases e escopos de importmap."""
         modules = soup.select('script[type="module"]')
         if not modules:
             return
+        catalogs = self.model_catalogs(soup)
         maps = soup.select('script[type="importmap"]')
         imports, scopes = {}, {}
         for tag in maps:
@@ -948,17 +995,21 @@ class SiteDownloader:
                     script = (Path(self.out) / path).read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
+            if catalogs and "${" in script:
+                self.model_variants(script, parent, catalogs)
             local_url = "/" + quote(path, safe="/")
             for _, name in pattern.findall(script):
                 source = resolve(name, parent)
                 if not source:
+                    if not name.startswith(("data:", "blob:")):
+                        self.limitations.add(f"Importação sem resolução local: {name[:140]} em {parent}")
                     continue
                 target = self.asset(source, quiet=True)
                 if target:
                     bindings.setdefault(local_url, {})[address(name, local_url)] = "/" + quote(target, safe="/")
                     if source not in visited:
                         pending.append((source, target, None))
-        if bindings:
+        if bindings or maps:
             # Conserva aliases que só serão escolhidos durante a execução.
             for entries in [imports, *scopes.values()]:
                 for key, val in list(entries.items()):
@@ -966,7 +1017,8 @@ class SiteDownloader:
                         continue
                     url = urljoin(base, val)
                     if val.endswith("/"):
-                        entries[key] = "/" + quote(posixpath.dirname(self.local_path(url + "module.js")), safe="/").strip("/") + "/"
+                        directory = posixpath.dirname(self.local_path(url + "module.js"))
+                        entries[key] = "/" + (quote(directory, safe="/") + "/" if directory else "")
                     else:
                         target = self.asset(url)
                         if target:
@@ -1114,7 +1166,7 @@ class SiteDownloader:
             return False
         if self.maximo:
             self.log("Descoberta ampliada ativada para recursos públicos referenciados.")
-        self.log(f"Começando por: {self.start}" + (f"  (e também a página {self.page_url})" if self.page_url != self.start else ""))
+        self.log(f"Começando pela página solicitada: {self.page_url}")
 
         if not self.wayback and not self.resume:
             state = self.probe()

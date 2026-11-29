@@ -298,6 +298,7 @@ def capture(raw, folder, result, state, previous, time_limit):
         activity.progress(98, "Compactando a cópia")
         entry = engine.local_path(engine.clean_url(engine.page_url), page=True)
         observed = dict((prior or {}).get("observed", {}))
+        observed.update({url: path for url, path in engine.assets.items() if path in engine.written})
         observed.update(engine.observed)
         job_meta = {**job, "archived": engine.wayback, "resolved_snapshot": engine.snapshot,
                     "entry": entry if entry in engine.written else "index.html", "observed": observed}
@@ -313,6 +314,11 @@ def capture(raw, folder, result, state, previous, time_limit):
         checkId=activity.check_id,
     )
     state.write_text(json.dumps(final, ensure_ascii=False), encoding="utf-8")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as stream:
+            stream.write(f"### {final['note']}\n\n{engine.pages_done} páginas e {len(engine.written)} arquivos. "
+                         f"Falhas registradas: {final['failures']}. Consulte `_relatorio.txt` no ZIP.\n")
     activity.log(f"ZIP de {final['bytes']} bytes preparado.")
 
 
