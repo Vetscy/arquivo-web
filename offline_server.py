@@ -1,6 +1,7 @@
 """Servidor local da cópia. Usa somente a biblioteca padrão do Python."""
 
 import hashlib
+import json
 import mimetypes
 import posixpath
 import threading
@@ -63,7 +64,13 @@ class OfflineHandler(SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), OfflineHandler) as server:
-        url = f"http://127.0.0.1:{server.server_port}/"
+        try:
+            entry = json.loads((ROOT / "_arquivo_web/captura.json").read_text(encoding="utf-8"))["entry"]
+            file = (ROOT / entry).resolve()
+            entry = file.relative_to(ROOT).as_posix() if file.is_file() else ""
+        except (OSError, KeyError, TypeError, ValueError):
+            entry = ""
+        url = f"http://127.0.0.1:{server.server_port}/" + quote(entry, safe="/")
         print(f"Cópia disponível em {url}\nPressione Ctrl+C para fechar.", flush=True)
         threading.Timer(0.25, webbrowser.open, args=(url,)).start()
         try:

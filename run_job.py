@@ -14,7 +14,7 @@ import urllib.request
 import zipfile
 from collections import deque
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 CAPTURE_NAME = "Arquivo Web"
@@ -154,7 +154,7 @@ def validate(data):
         datetime.datetime.strptime(snapshot, "%Y%m%d")
     result = {"url": url, "mode": mode, "snapshot": snapshot or ""}
     for key, default in {"wide": True, "deep": True, "unlimited": False,
-                         "render": False, "demo": False, "fallback": False}.items():
+                         "render": mode != "archive", "demo": False, "fallback": False}.items():
         value = data.get(key, default)
         if not isinstance(value, bool):
             raise ValueError(f"Opção inválida: {key}.")
@@ -204,6 +204,13 @@ def package(folder, result, job):
     metadata = folder / "_arquivo_web" / "captura.json"
     metadata.parent.mkdir(parents=True, exist_ok=True)
     metadata.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    if job.get("render") or job.get("observed"):
+        files = {url: "/" + quote(path, safe="/") for url, path in job.get("observed", {}).items()
+                 if isinstance(path, str) and not path.startswith("/") and ".." not in path.split("/")}
+        script = (ROOT / "replay.js").read_text(encoding="utf-8")
+        (folder / "_arquivo_web_replay.js").write_text(
+            script + "\nreplayCapturedResponses(" + json.dumps(files) + ", document.currentScript.dataset.source);",
+            encoding="utf-8")
     shutil.copyfile(ROOT / "offline_server.py", folder / "_servidor.py")
     (folder / "INICIAR_SITE.bat").write_bytes(
         b'@echo off\r\ncd /d "%~dp0"\r\nwhere py >nul 2>nul\r\n'
@@ -264,7 +271,7 @@ def capture(raw, folder, result, state, previous, time_limit):
     timer.start()
     def report_progress(percent, note):
         activity.progress(percent, note, pages=engine.pages_done, files=len(engine.written),
-                          failures=engine.pages_failed)
+                          failures=len(set(engine.failed_urls)))
 
     engine = SiteDownloader(
         job["url"], str(folder), max_pages=job["pages"], depth=job["depth"],
@@ -284,17 +291,23 @@ def capture(raw, folder, result, state, previous, time_limit):
     finally:
         timer.cancel()
 
-    status = "paused" if stop.is_set() else "complete" if succeeded else "failed"
+    partial = stop.is_set() or engine.limitations or engine.failed_urls
+    status = "failed" if not engine.pages_done else "paused" if partial or not succeeded else "complete"
     captured_percent = activity.data["percent"]
     try:
         activity.progress(98, "Compactando a cópia")
-        package(folder, result, {**job, "archived": engine.wayback, "resolved_snapshot": engine.snapshot})
+        entry = engine.local_path(engine.clean_url(engine.page_url), page=True)
+        observed = dict((prior or {}).get("observed", {}))
+        observed.update(engine.observed)
+        job_meta = {**job, "archived": engine.wayback, "resolved_snapshot": engine.snapshot,
+                    "entry": entry if entry in engine.written else "index.html", "observed": observed}
+        package(folder, result, job_meta)
     finally:
         activity.done.set()
         if TOKEN:
             monitor.join(timeout=18)
     final = activity.snapshot(
-        status=status, pages=engine.pages_done, files=len(engine.written), failures=engine.pages_failed,
+        status=status, pages=engine.pages_done, files=len(engine.written), failures=len(set(engine.failed_urls)),
         bytes=result.stat().st_size, percent=100 if status == "complete" else captured_percent,
         note={"complete": "Cópia pronta", "paused": "Captura parcial pronta", "failed": "Nenhuma página capturada"}[status],
         checkId=activity.check_id,

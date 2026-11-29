@@ -10,6 +10,7 @@ import threading
 import time
 from collections import Counter, deque
 from html import unescape
+from pathlib import Path
 from urllib.parse import quote, unquote, urldefrag, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
@@ -46,7 +47,7 @@ META_IMAGES = {"og:image", "og:image:url", "og:video", "twitter:image", "msappli
 
 
 KNOWN_EXT = ("js|mjs|css|map|json|png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|eot|"
-             "mp4|webm|ogg|mp3|wav|m4a|pdf|html?|xml|txt|wasm|zip|csv|webmanifest|glb|gltf|lottie")
+             "mp4|webm|ogg|mp3|wav|m4a|pdf|html?|xml|txt|wasm|zip|csv|webmanifest|glb|gltf|obj|mtl|bin|ktx2|lottie")
 
 
 JS_STR = re.compile(
@@ -62,7 +63,7 @@ SMAP = re.compile(r'(?://[#@]|/\*[#@])\s*sourceMappingURL=([^\s*]+)')
 
 NON_HTML_EXT = {".js", ".mjs", ".css", ".map", ".json", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp",
                 ".avif", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp4", ".webm",
-                ".ogg", ".mp3", ".wav", ".m4a", ".pdf", ".wasm", ".zip", ".webmanifest"}
+                ".ogg", ".mp3", ".wav", ".m4a", ".pdf", ".wasm", ".zip", ".webmanifest", ".glb", ".gltf", ".obj", ".mtl", ".bin", ".ktx2"}
 
 
 ASSET_EXTS = NON_HTML_EXT | {".xml", ".txt", ".csv", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rar",
@@ -205,6 +206,10 @@ class SiteDownloader:
         self._lock = threading.Lock()  # protege self.assets/self.written/contadores quando baixa em paralelo
         self.planned = set()      # páginas planejadas (chave = caminho local)
         self.extra = []           # arquivos extras a baixar (sitemap / CDX / WordPress)
+        self.limitations = set()
+        self.observed = {}  # URL de GET vista no navegador -> arquivo que existe no ZIP
+        self.pending_responses = {}
+        self.pending_bytes = 0
         self.captured = set()     # URLs vistas pelo navegador (Playwright)
         self.cdx_ts = {}          # chave da URL -> timestamp de uma cópia 200 no Wayback
         self.failed_urls = []
@@ -286,7 +291,7 @@ class SiteDownloader:
             path = f"/_external/{p.netloc.replace(':', '_')}{path}"
         parts = [safe_component(s) for s in path.split("/") if s not in ("", ".", "..")]
         if parts and parts[0].casefold() in {
-            "_arquivo_web", "_servidor.py", "iniciar_site.bat", "iniciar_site.sh",
+            "_arquivo_web", "_arquivo_web_replay.js", "_servidor.py", "iniciar_site.bat", "iniciar_site.sh",
             "demonstracao_local.html", "leia-me.txt", "_relatorio.txt",
         }:
             parts[0] = "_capturado_" + parts[0]
@@ -429,7 +434,11 @@ class SiteDownloader:
                     self.resumed_skipped += 1
                     return local
             self.assets[url] = local  # marca antes para evitar loops (dentro do lock: evita 2 threads baixando o mesmo arquivo)
-        r = self.fetch(url, quiet=quiet or guess, allow_fb=not guess)
+        r = self.pending_responses.pop(url, None)
+        if r is not None:
+            self.pending_bytes -= len(r.content)
+        else:
+            r = self.fetch(url, quiet=quiet or guess, allow_fb=not guess)
         if r is not None and "text/html" in r.headers.get("content-type", "").lower():
             ext = posixpath.splitext(urlparse(url).path)[1].lower()
             if ext in NON_HTML_EXT or (guess and ext not in (".html", ".htm")):
@@ -458,6 +467,8 @@ class SiteDownloader:
             data = r.content
         if not self.write(local, data):
             self.assets[url] = None
+            if not guess:
+                self.failed_urls.append(url)
             return None
         self.written.add(local)
         self.assets[url] = local
@@ -468,6 +479,8 @@ class SiteDownloader:
             text = decode(r)
             if self.opt_js:
                 self.discover_in_js(text, url)
+            if re.search(r"`https?://[^`\s]+/[^`\s]*\$\{", text):
+                self.limitations.add("URLs geradas em JavaScript: somente respostas capturadas podem ser reproduzidas offline. " + url)
         if text is not None and (is_css or is_js):
             self.handle_sourcemap(text, url)
         if name.endswith(".webmanifest") or name in ("manifest.json",):
@@ -756,9 +769,21 @@ class SiteDownloader:
         try:
             response = self.session.get(request.url, timeout=12, follow=False, method=request.method)
         except NetworkError:
+            self.failed_urls.append(request.url)
             return route.abort()
         excluded = {"content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"}
         headers = {key: value for key, value in response.headers.items() if key.lower() not in excluded}
+        resource = request.resource_type
+        if request.method == "GET" and resource != "document" and not any(h in request.url for h in IGNORE_HOSTS):
+            if response.status_code == 200 and "text/html" not in response.headers.get("content-type", "").lower():
+                self.captured.add(request.url)
+                # Reutiliza a resposta exata, inclusive texturas geradas e URLs temporárias.
+                if (request.url not in self.assets and request.url not in self.pending_responses
+                        and self.pending_bytes + len(response.content) <= 64 * 1024 ** 2):
+                    self.pending_responses[request.url] = response
+                    self.pending_bytes += len(response.content)
+            elif response.status_code >= 400:
+                self.failed_urls.append(request.url)
         route.fulfill(status=response.status_code, headers=headers, body=response.content)
 
     def _render(self, url):
@@ -773,7 +798,15 @@ class SiteDownloader:
         self.pw_page.evaluate(
             "async()=>{for(let y=0;y<Math.min(document.body.scrollHeight,7200);y+=600){window.scrollTo(0,y);"
             "await new Promise(r=>setTimeout(r,120));}window.scrollTo(0,0)}")
-        self.pw_page.wait_for_timeout(500)
+        try:
+            self.pw_page.wait_for_load_state("networkidle", timeout=6000)
+        except Exception:
+            pass
+        # Recursos lazy declarados pelo aplicativo podem ficar fora da área visível.
+        for address in self.pw_page.locator("img[src], source[src], video[poster]").evaluate_all(
+                "(nodes) => nodes.map(n => n.currentSrc || n.src || n.poster)"):
+            if isinstance(address, str) and address.startswith(("https://", "http://")) and not any(h in address for h in IGNORE_HOSTS):
+                self.captured.add(address)
         self.rendered += 1
         return self.pw_page.content()
 
@@ -782,7 +815,7 @@ class SiteDownloader:
         quando a página parece vazia sem JavaScript (ou se você marcou 'forçar navegador real')."""
         cache = "_arquivo_web/paginas/" + md5(url) + ".json"
         cache_path = os.path.join(self.out, *cache.split("/"))
-        if self.resume and os.path.isfile(cache_path):
+        if self.resume and not self.pw_page and os.path.isfile(cache_path):
             try:
                 with open(cache_path, encoding="utf-8") as f:
                     data = json.load(f)
@@ -803,8 +836,13 @@ class SiteDownloader:
         if self.pw_page is not None and ((plain is not None and (self.force_render or self._needs_render(plain[0])))
                                          or (plain is None and self.force_render)):
             try:
-                plain = (self._render(url), url)
+                rendered = self._render(url)
+                # Aplicações com módulos montam a interface ao iniciar. Reexecutar sobre
+                # o DOM já montado duplica controles e pode deixar a tela de carga presa.
+                if plain is None or not re.search(r"""<script\b[^>]*type\s*=\s*["']module["']""", plain[0], re.I):
+                    plain = (rendered, self.pw_page.url)
             except Exception as exc:
+                self.limitations.add(f"Renderização incompleta: {url}")
                 self.log(f"  Navegador não renderizou esta página: {exc}")
         if plain:
             self.write(cache, json.dumps({"url": url, "html": plain[0], "base": plain[1]}, ensure_ascii=False).encode())
@@ -823,11 +861,13 @@ class SiteDownloader:
             self.skipped_traps += 1
             return False
         if depth > self.max_depth or len(self.planned) >= self.max_pages:
+            self.limitations.add("O limite de páginas ou de profundidade deixou links fora da captura.")
             return False
         pu = urlparse(url)
         if pu.query:
             qk = self._strip(pu.netloc) + pu.path
             if self.query_count[qk] >= self.query_cap:
+                self.limitations.add("O limite de variantes de uma URL foi atingido.")
                 return False
             self.query_count[qk] += 1
         self.planned.add(key)
@@ -854,6 +894,96 @@ class SiteDownloader:
             lp = self.asset(absu)
             tag[attr] = (self.rel(local, lp) + frag) if lp else absu
 
+    def localize_modules(self, soup, base, page):
+        """Mantém a resolução dos módulos por documento, inclusive aliases e escopos de importmap."""
+        modules = soup.select('script[type="module"]')
+        if not modules:
+            return
+        maps = soup.select('script[type="importmap"]')
+        imports, scopes = {}, {}
+        for tag in maps:
+            try:
+                spec = json.loads(tag.string or "{}")
+                imports.update(spec.get("imports", {}))
+                for scope, entries in spec.get("scopes", {}).items():
+                    scopes.setdefault(urljoin(base, scope), {}).update(entries)
+            except (AttributeError, TypeError, ValueError):
+                self.limitations.add("Mapa de módulos inválido: " + base)
+                return
+
+        def address(value, parent):
+            return urljoin(parent, value) if value.startswith(("/", "./", "../", "https://", "http://")) else value
+
+        def resolve(name, parent):
+            key = address(name, parent)
+            for entries in [scopes[k] for k in sorted(scopes, key=len, reverse=True) if parent.startswith(k)] + [imports]:
+                for raw in sorted(entries, key=len, reverse=True):
+                    alias = address(raw, base)
+                    if key == alias or (alias.endswith("/") and key.startswith(alias)):
+                        target = entries[raw]
+                        if not isinstance(target, str):
+                            return None
+                        return urljoin(base, target) + key[len(alias):]
+            return key if key.startswith(("http://", "https://")) else None
+
+        # Cada módulo guarda seus aliases no escopo da própria cópia local. Isso
+        # preserva imports relativos, parâmetros e mapas diferentes entre páginas.
+        pattern = re.compile(r"""(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)(["'])([^"'\n]+)\1""")
+        bindings, visited, pending = {}, set(), []
+        for tag in modules:
+            if tag.get("src"):
+                url = urljoin(base, tag["src"])
+                path = self.asset(url)
+                if path:
+                    pending.append((url, path, None))
+            else:
+                pending.append((base, page, tag.string or ""))
+        while pending and not self.stop.is_set():
+            parent, path, script = pending.pop()
+            if script is None:
+                if parent in visited:
+                    continue
+                visited.add(parent)
+                try:
+                    script = (Path(self.out) / path).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+            local_url = "/" + quote(path, safe="/")
+            for _, name in pattern.findall(script):
+                source = resolve(name, parent)
+                if not source:
+                    continue
+                target = self.asset(source, quiet=True)
+                if target:
+                    bindings.setdefault(local_url, {})[address(name, local_url)] = "/" + quote(target, safe="/")
+                    if source not in visited:
+                        pending.append((source, target, None))
+        if bindings:
+            # Conserva aliases que só serão escolhidos durante a execução.
+            for entries in [imports, *scopes.values()]:
+                for key, val in list(entries.items()):
+                    if not isinstance(val, str):
+                        continue
+                    url = urljoin(base, val)
+                    if val.endswith("/"):
+                        entries[key] = "/" + quote(posixpath.dirname(self.local_path(url + "module.js")), safe="/").strip("/") + "/"
+                    else:
+                        target = self.asset(url)
+                        if target:
+                            entries[key] = "/" + quote(target, safe="/")
+            offline_scopes = {}
+            for scope, entries in scopes.items():
+                directory = scope.endswith("/")
+                path = self.local_path(scope + "module.js" if directory else scope)
+                offline_scopes["/" + quote(posixpath.dirname(path) + "/" if directory else path, safe="/")] = entries
+            for scope, entries in bindings.items():
+                offline_scopes.setdefault(scope, {}).update(entries)
+            tag = soup.new_tag("script", type="importmap")
+            tag.string = json.dumps({"imports": imports, "scopes": offline_scopes}).replace("<", "\\u003c")
+            for old in maps:
+                old.decompose()
+            (soup.head or soup).insert(0, tag)
+
     def process_page(self, url, html, depth, todo, final=None):
         local = self.local_path(url, True)
         soup = BeautifulSoup(html, "html.parser")
@@ -875,6 +1005,7 @@ class SiteDownloader:
             if m.get("charset") or he in ("content-type", "content-security-policy"):
                 m.decompose()
 
+        self.localize_modules(soup, base, local)
         if self.opt_js:  # cava no HTML bruto: comentários, JSON-LD, onclick, strings...
             self.discover_in_js(html, base, depth)
 
@@ -950,6 +1081,10 @@ class SiteDownloader:
 
         meta = soup.new_tag("meta", charset="utf-8")
         (soup.head.insert(0, meta) if soup.head else soup.insert(0, meta))
+        if self.render_js and not self.wayback:
+            hook = soup.new_tag("script", src="/_arquivo_web_replay.js")
+            hook["data-source"] = final or url
+            (soup.head or soup).insert(0, hook)
         if self.write(local, soup.decode().encode("utf-8")):
             self.written.add(local)
             self.pages_done += 1
@@ -958,14 +1093,15 @@ class SiteDownloader:
         """Baixa tudo que o navegador viu (APIs, chunks JS, fontes, lazy-load)."""
         if self.wayback or not self.captured:
             return
-        urls = list(self.captured)
-        self.captured.clear()
-        for u in urls:
+        for url in sorted(self.captured):
             if self.stop.is_set():
                 break
-            if urlparse(u).scheme in ("http", "https") and not any(h in u for h in IGNORE_HOSTS) \
-                    and urldefrag(u)[0] not in self.assets:
-                self.asset(u, quiet=True)
+            local = self.asset(url, quiet=True)
+            if local and local in self.written:
+                self.observed[url] = local
+        self.pending_responses.clear()
+        self.pending_bytes = 0
+        self.captured.clear()
 
     # ------------------------------------------------------------------ execução
     def run(self):
@@ -1011,29 +1147,22 @@ class SiteDownloader:
                 browser_env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "PLAYWRIGHT_BROWSERS_PATH")
                                if key in os.environ}
                 browser = pw.chromium.launch(env=browser_env, proxy={"server": "http://127.0.0.1:9", "bypass": "<-loopback>"},
-                                             args=["--disable-background-networking"])
+                                             args=["--disable-background-networking", "--enable-unsafe-swiftshader"])
                 context = browser.new_context(user_agent=UA, service_workers="block", accept_downloads=False)
                 context.route("**/*", self.route_browser)
                 context.route_web_socket("**/*", lambda socket: socket.close())
                 self.pw_page = context.new_page()
 
-                def on_resp(resp):
-                    try:
-                        if resp.status == 200 and resp.request.resource_type != "document" \
-                                and "text/html" not in resp.headers.get("content-type", ""):
-                            self.captured.add(resp.url)
-                    except Exception:
-                        pass
-                self.pw_page.on("response", on_resp)
                 self.log("Chromium ativado para carregar JavaScript e recursos públicos das páginas.")
             except Exception as e:
+                self.limitations.add("O Chromium não iniciou. Recursos carregados por JavaScript podem faltar.")
                 self.log(f"Navegador real indisponível ({str(e).splitlines()[0][:90]}). Seguindo sem ele.")
 
         todo = deque()
         self.todo_ref = todo
-        self.plan_page(self.start, 0, todo)
+        self.plan_page(self.page_url, 0, todo)
         if self.page_url != self.start:
-            self.plan_page(self.page_url, 0, todo)
+            self.plan_page(self.start, 0, todo)
         first_done = False
         try:
             if self.opt_sitemap:
@@ -1135,9 +1264,13 @@ class SiteDownloader:
                     break
             else:
                 counts["Outros"] += 1
+        self.failed_urls = list(dict.fromkeys(self.failed_urls))
         mode = "Wayback Machine " + (self.mode_note or "") + f" (cópia {self.snapshot})" if self.wayback else "site online"
-        lines = ["RELATÓRIO DO DOWNLOAD", "=" * 40, f"Site: {self.start}", f"Modo: {mode}",
+        lines = ["RELATÓRIO DO DOWNLOAD", "=" * 40, f"Endereço solicitado: {self.page_url}", f"Origem: {self.start}", f"Modo: {mode}",
                  f"Páginas HTML baixadas: {self.pages_done}"]
+        if self.limitations or self.failed_urls or self.stop.is_set():
+            lines.append("Resultado: captura parcial.")
+            lines.extend(sorted(self.limitations))
         if self.pages_failed:
             lines.append(f"Páginas que falharam: {self.pages_failed}")
         if self.skipped_traps:
@@ -1160,7 +1293,7 @@ class SiteDownloader:
             lines += [f"  {u}" for u in self.failed_urls[:400]]
         self.write("_relatorio.txt", "\n".join(lines).encode("utf-8"))
 
-        status = "Interrompido" if self.stop.is_set() else "Concluído"
+        status = "Parcial" if self.stop.is_set() or self.limitations or self.failed_urls else "Concluído"
         nfiles = len([f for f in self.written if not f.startswith("_")])
         self.log(f"\n{status}! {self.pages_done} páginas, {nfiles} arquivos, {len(self.failed_urls)} falhas.")
         if self.techs:
