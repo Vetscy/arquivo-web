@@ -328,8 +328,11 @@ def main():
     parser.add_argument("--time-limit", type=int, default=2280)
     args = parser.parse_args()
     if args.command == "capture":
-        capture(json.loads(os.environ["CAPTURE_REQUEST"]), args.folder, args.result, args.state, args.previous,
-                args.time_limit)
+        request = json.loads(os.environ.get("CAPTURE_REQUEST") or "{}")
+        manual_url = os.environ.get("CAPTURE_URL", "").strip()
+        if manual_url and isinstance(request, dict):
+            request["url"] = manual_url
+        capture(request, args.folder, args.result, args.state, args.previous, args.time_limit)
     elif args.command == "stop":
         send_stop(str(json.loads(os.environ["CAPTURE_REQUEST"])["target"]))
     elif args.state.is_file():

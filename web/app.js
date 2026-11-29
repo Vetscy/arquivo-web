@@ -62,6 +62,13 @@ async function api(path, options = {}, credentials = connection) {
   if (response.status === 401) throw new Error("O token é inválido ou expirou.");
   if (response.status === 403) {
     if (response.headers.get("x-ratelimit-remaining") === "0") throw new Error("Limite da API do GitHub atingido. Tente mais tarde.");
+    if (options.method === "POST" && path.endsWith("/dispatches")) {
+      const reason = await response.json().catch(() => ({}));
+      const detail = typeof reason.message === "string" ? " GitHub: " + reason.message.slice(0, 200) : "";
+      const error = new Error(`Pedido recusado (403). Verifique se o token inclui ${credentials.repo} e a permissão Actions: Read and write. Você também pode executar pela sua conta do GitHub.${detail}`);
+      error.dispatchDenied = true;
+      throw error;
+    }
     throw new Error("O GitHub recusou a operação. Confira o acesso do token ao repositório e as permissões indicadas na conexão.");
   }
   if (response.status === 404) throw new Error("O GitHub não encontrou o repositório, o workflow ou a execução solicitada.");
@@ -70,9 +77,44 @@ async function api(path, options = {}, credentials = connection) {
   return response.status === 204 ? null : response.json();
 }
 
+function syncManualRepo() {
+  const repo = connection?.repo || repoCandidate();
+  get("manual-guide").hidden = !repo;
+  if (repo) get("manual-link").href = `https://github.com/${repo}/actions/workflows/${workflow}`;
+}
+
+function syncManualOptions() {
+  if (!get("manual-guide").open) return;
+  try {
+    const { id, operation, ...settings } = captureRequest();
+    get("manual-options").value = JSON.stringify(settings);
+  } catch {
+    get("manual-options").value = "";
+  }
+}
+
+get("manual-guide").addEventListener("toggle", syncManualOptions);
+get("capture-form").addEventListener("input", syncManualOptions);
+get("capture-form").addEventListener("change", syncManualOptions);
+syncManualRepo();
+
+function syncTokenLink() {
+  const url = new URL("https://github.com/settings/personal-access-tokens/new");
+  try {
+    const owner = normalizeRepo(get("repository").value).split("/")[0];
+    url.search = new URLSearchParams({ name: "Arquivo Web", target_name: owner,
+      actions: "write", checks: "read", contents: "read" }).toString();
+  } catch {
+    // O repositório pode estar incompleto durante a edição.
+  }
+  get("new-token").href = url.href;
+}
+get("repository").addEventListener("input", syncTokenLink);
+
 function openConnection() {
   if (connection) get("repository").value = connection.repo;
   if (!get("repository").value) get("repository").value = repoCandidate();
+  syncTokenLink();
   message("connect-error");
   get("disconnect").hidden = !connection;
   get("connect-dialog").showModal();
@@ -100,6 +142,7 @@ get("connect-form").addEventListener("submit", async (event) => {
       throw new Error("Ative o workflow Capturar site na aba Actions do repositório.");
     }
     connection = { ...draft, branch: repo.default_branch };
+    syncManualRepo();
     stopWatching();
     clearResume();
     render(null);
@@ -119,6 +162,7 @@ get("connect-form").addEventListener("submit", async (event) => {
 
 get("disconnect").addEventListener("click", () => {
   connection = null;
+  syncManualRepo();
   stopWatching();
   clearResume();
   render(null);
@@ -238,6 +282,10 @@ get("capture-form").addEventListener("submit", async (event) => {
     else findRun(request.id, version, 0);
   } catch (error) {
     message("form-error", error.message);
+    if (error.dispatchDenied) {
+      get("manual-guide").open = true;
+      syncManualOptions();
+    }
     button.disabled = false;
   }
 });

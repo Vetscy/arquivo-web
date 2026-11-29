@@ -31,7 +31,7 @@ Os logs e os artefatos acompanham as permissões do repositório. Em um reposit�
 
 ### Executar pela aba Actions
 
-Em **Actions → Capturar site → Run workflow**, use, por exemplo:
+Em **Actions → Capturar site → Run workflow**, cole a URL em **Endereço do site** e confirme com sua conta do GitHub. O campo JSON é opcional e também aceita a configuração completa da interface. Exemplo:
 
 ```json
 {"url":"https://example.org","pages":30,"depth":4,"mode":"live"}

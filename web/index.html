@@ -84,6 +84,12 @@
             <p class="notice notice-error" id="form-error" role="alert" hidden></p>
             <button class="button button-primary start-button" type="submit" id="start"><span class="play" aria-hidden="true"></span><span>Iniciar captura</span></button>
           </form>
+          <details class="options" id="manual-guide" hidden>
+            <summary>Iniciar pelo GitHub sem token<span class="chevron" aria-hidden="true"></span></summary>
+            <p class="field-note">Na sua conta do GitHub, clique em <b>Run workflow</b>, cole a URL em <b>Endereço do site</b> e confirme. Para usar as opções desta tela, cole também a configuração no campo JSON.</p>
+            <textarea id="manual-options" class="plain-input" rows="2" readonly aria-label="Configuração da captura em JSON"></textarea>
+            <a class="text-button" id="manual-link" target="_blank" rel="noopener">Abrir Capturar site no GitHub</a>
+          </details>
         </section>
 
         <section class="card activity" aria-labelledby="activity-title">
@@ -141,8 +147,8 @@
       <input class="plain-input" id="repository" name="repository" placeholder="usuario/repositorio" required>
       <label class="field-label" for="token">Token do GitHub</label>
       <input class="plain-input" id="token" name="token" type="password" autocomplete="off" spellcheck="false" required>
-      <p class="field-note">Use um token fine-grained com <b>Actions: Read and write</b>, <b>Checks: Read-only</b> e <b>Contents: Read-only</b>. O token fica em memória até a página ser fechada ou recarregada.</p>
-      <a class="text-button" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Criar token no GitHub</a>
+      <p class="field-note">No token fine-grained, selecione o proprietário em <b>Resource owner</b> e inclua este repositório em <b>Repository access</b>. Em <b>Repository permissions</b>, configure <b>Actions: Read and write</b>, <b>Checks: Read-only</b> e <b>Contents: Read-only</b>. O token fica em memória até a página ser fechada ou recarregada.</p>
+      <a class="text-button" id="new-token" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Criar token no GitHub</a>
       <p class="notice notice-error" id="connect-error" role="alert" hidden></p>
       <div class="dialog-actions"><button class="button button-outline" type="button" id="disconnect" hidden>Desconectar</button><button class="button button-primary" type="submit" id="connect-submit">Conectar</button></div>
     </form>
