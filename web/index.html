@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Capture páginas e recursos de um site pelo GitHub Actions e baixe uma cópia em ZIP.">
+  <meta name="theme-color" content="#f7f8fc">
+  <title>Arquivo Web — Captura de sites</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a href="#captura" class="brand" aria-label="Arquivo Web, captura">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Arquivo<span class="brand-accent">Web</span></span>
+      </a>
+      <nav aria-label="Navegação principal">
+        <a href="#captura" id="capture-nav" aria-current="page">Captura</a>
+        <a href="#historico" id="history-nav">Histórico</a>
+      </nav>
+      <button id="connect" class="button button-outline" type="button"><span class="connection-dot" aria-hidden="true"></span><span id="connection-label">Conectar GitHub</span></button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="capture-view">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-content">
+          <p class="hero-tag"><span aria-hidden="true"></span> GitHub Actions</p>
+          <h1 id="hero-title">Um site inteiro.<br><em>Em um único ZIP.</em></h1>
+          <p>Capture páginas, imagens e outros recursos na nuvem. Baixe a cópia pronta para abrir offline.</p>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="orbit orbit-large"></div><div class="orbit orbit-small"></div>
+          <div class="art-spark spark-one"></div><div class="art-spark spark-two"></div>
+          <div class="art-dot dot-one"></div><div class="art-dot dot-two"></div><div class="art-dot dot-three"></div>
+          <div class="art-window window-back"></div>
+          <div class="art-window window-front">
+            <div class="art-chrome"><i></i><i></i><i></i></div>
+            <div class="art-body"><div class="art-picture"><i></i><b></b></div><div class="art-lines"><i></i><i></i><i></i></div></div>
+          </div>
+          <div class="art-zip"><span class="art-zip-seam"></span><span class="art-zip-pull"></span><span class="art-zip-label">ZIP</span></div>
+        </div>
+      </section>
+
+      <div class="workspace">
+        <section class="card settings" aria-labelledby="settings-title">
+          <div class="section-heading">
+            <span class="section-icon icon-capture" aria-hidden="true"></span>
+            <div><h2 id="settings-title">Nova captura</h2><p>Configure o que vai entrar no arquivo.</p></div>
+          </div>
+          <form id="capture-form">
+            <input type="hidden" id="resume-source" name="resume" value="">
+            <div class="resume-notice" id="resume-notice" hidden><span id="resume-label"></span><button type="button" class="text-button" id="clear-resume">Remover</button></div>
+            <label class="field-label" for="url">Endereço do site</label>
+            <div class="url-field"><span class="input-icon" aria-hidden="true"></span><input id="url" name="url" type="text" inputmode="url" autocomplete="url" maxlength="1500" placeholder="https://exemplo.com.br" aria-describedby="url-guidance" required></div>
+            <p class="field-note" id="url-guidance">Use um site público que você tem autorização para copiar.</p>
+            <fieldset class="mode-field">
+              <legend class="field-label">Fonte da captura</legend>
+              <div class="mode-grid">
+                <label class="mode-option"><input type="radio" name="mode" value="auto" checked><span><b>Automática</b><small>Online ou arquivo</small></span></label>
+                <label class="mode-option"><input type="radio" name="mode" value="live"><span><b>Site online</b><small>Versão atual</small></span></label>
+                <label class="mode-option"><input type="radio" name="mode" value="archive"><span><b>Wayback</b><small>Versão arquivada</small></span></label>
+              </div>
+            </fieldset>
+            <div id="snapshot-field" class="date-field" hidden><label class="field-label" for="snapshot">Data aproximada <span>(opcional)</span></label><input id="snapshot" name="snapshot" type="date"></div>
+            <details class="options">
+              <summary><span class="sliders" aria-hidden="true"></span> Opções avançadas<span class="chevron" aria-hidden="true"></span></summary>
+              <div class="options-body">
+                <label class="toggle"><input type="checkbox" id="wide" checked><span><b>Partir da raiz do domínio</b><small>Inclui a página informada na fila.</small></span></label>
+                <label class="toggle"><input type="checkbox" id="deep" checked><span><b>Descoberta ampliada</b><small>Sitemaps, feeds, WordPress público e recursos referenciados no código.</small></span></label>
+                <label class="toggle"><input type="checkbox" id="render"><span><b>Renderizar com Chromium</b><small>Útil quando o conteúdo aparece depois que o JavaScript roda.</small></span></label>
+                <label class="toggle"><input type="checkbox" id="fallback"><span><b>Recuperar recursos pelo Wayback</b><small>Consulta o arquivo quando um recurso público está indisponível.</small></span></label>
+                <label class="toggle"><input type="checkbox" id="unlimited"><span><b>Usar todo o tempo disponível no runner</b><small>Amplia a fila de páginas e a profundidade.</small></span></label>
+                <div class="limits">
+                  <label>Máximo de páginas<input type="number" id="pages" min="1" max="1000000" value="100" aria-label="Máximo de páginas"></label>
+                  <label>Profundidade<input type="number" id="depth" min="0" max="1000" value="12"></label>
+                </div>
+                <label class="toggle"><input type="checkbox" id="demo"><span><b>Incluir demonstração de sessão offline</b><small>Adiciona uma página independente com perfis fictícios.</small></span></label>
+              </div>
+            </details>
+            <p class="notice notice-error" id="form-error" role="alert" hidden></p>
+            <button class="button button-primary start-button" type="submit" id="start"><span class="play" aria-hidden="true"></span><span>Iniciar captura</span></button>
+          </form>
+        </section>
+
+        <section class="card activity" aria-labelledby="activity-title">
+          <div class="section-heading">
+            <span class="section-icon icon-activity" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div><h2 id="activity-title">Atividade</h2><p>Acompanhe a execução no GitHub.</p></div>
+            <span class="status-pill" id="status-pill" data-state="idle"><i></i><span id="status-label">Aguardando</span></span>
+          </div>
+          <div id="job-progress" aria-live="polite">
+            <div class="progress-meta"><span id="progress-note">Aguardando início</span><strong id="percent">0%</strong></div>
+            <progress id="progress" value="0" max="100" aria-label="Progresso da captura"></progress>
+          </div>
+          <dl class="metrics">
+            <div><dt>Páginas</dt><dd id="page-count">—</dd></div>
+            <div><dt>Arquivos</dt><dd id="file-count">—</dd></div>
+            <div><dt>Tamanho</dt><dd id="size-count">—</dd></div>
+          </dl>
+          <div class="console">
+            <div class="console-top"><span class="terminal-icon" aria-hidden="true">›_</span> Log da execução</div>
+            <div class="console-body" id="console" role="log" aria-label="Log da execução"><div class="console-idle"><span aria-hidden="true">$</span> Os eventos da captura aparecem aqui.</div></div>
+          </div>
+          <div class="job-actions" id="job-actions" hidden>
+            <a class="button button-primary" id="download" hidden>Baixar ZIP</a>
+            <button class="button button-outline" type="button" id="stop" hidden>Parar captura</button>
+            <button class="button button-outline" type="button" id="resume" hidden>Retomar</button>
+            <a class="text-button" id="view-run" target="_blank" rel="noopener" hidden>Ver execução no GitHub</a>
+          </div>
+          <p class="notice notice-error" id="activity-error" role="alert" hidden></p>
+          <p class="field-note artifact-note" id="artifact-note" hidden>Extraia <code>site.zip</code> e use o iniciador da pasta para abrir a cópia offline.</p>
+        </section>
+      </div>
+    </div>
+
+    <section id="history-view" class="card history" aria-labelledby="history-title" hidden>
+      <div class="section-heading">
+        <span class="section-icon icon-activity" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div><h1 id="history-title">Histórico de capturas</h1><p>Abra uma execução anterior para consultar o resultado ou retomar a captura.</p></div>
+        <button class="button button-outline" id="refresh-history" type="button">Atualizar</button>
+      </div>
+      <p class="history-empty" id="history-message" role="status">Conecte um repositório para ver as capturas.</p>
+      <ul class="history-list" id="history-list"></ul>
+    </section>
+
+    <footer class="footer">
+      <span>Processamento nos runners do GitHub Actions</span>
+      <button class="text-button" id="help" type="button">Como usar</button>
+    </footer>
+  </main>
+
+  <dialog id="connect-dialog">
+    <form id="connect-form">
+      <div class="dialog-title"><h2>Conectar ao GitHub</h2><button type="button" class="close" data-close="connect-dialog" aria-label="Fechar">×</button></div>
+      <p>Conecte o repositório que contém o workflow de captura.</p>
+      <label class="field-label" for="repository">Repositório</label>
+      <input class="plain-input" id="repository" name="repository" placeholder="usuario/repositorio" required>
+      <label class="field-label" for="token">Token do GitHub</label>
+      <input class="plain-input" id="token" name="token" type="password" autocomplete="off" spellcheck="false" required>
+      <p class="field-note">Use um token fine-grained com <b>Actions: Read and write</b>, <b>Checks: Read-only</b> e <b>Contents: Read-only</b>. O token fica em memória até a página ser fechada ou recarregada.</p>
+      <a class="text-button" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Criar token no GitHub</a>
+      <p class="notice notice-error" id="connect-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button button-outline" type="button" id="disconnect" hidden>Desconectar</button><button class="button button-primary" type="submit" id="connect-submit">Conectar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="help-dialog">
+    <div class="dialog-title"><h2>Como usar</h2><button type="button" class="close" data-close="help-dialog" aria-label="Fechar">×</button></div>
+    <ol class="guide">
+      <li>Suba o projeto para seu repositório. Em <b>Settings → Pages</b>, selecione <b>GitHub Actions</b>.</li>
+      <li>Crie um token para o repositório e use <b>Conectar GitHub</b> nesta página.</li>
+      <li>Informe o domínio e inicie a captura. Use <b>Baixar ZIP</b> quando o artefato estiver pronto.</li>
+      <li>Extraia <code>site.zip</code>. Abra <code>INICIAR_SITE.bat</code> no Windows ou rode <code>sh INICIAR_SITE.sh</code> no macOS ou Linux, com Python 3 instalado.</li>
+    </ol>
+    <p class="field-note">O artefato fica disponível por até 14 dias. O GitHub pode pedir que você entre na sua conta antes de baixar.</p>
+  </dialog>
+</body>
+</html>

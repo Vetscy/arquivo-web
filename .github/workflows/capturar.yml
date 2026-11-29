@@ -1,0 +1,80 @@
+name: Capturar site
+run-name: ${{ fromJSON(inputs.request).operation == 'stop' && 'Arquivo Web parada' || format('Arquivo Web · {0}', fromJSON(inputs.request).id || 'manual') }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: 'Opções em JSON. Exemplo: {"url":"https://example.org","pages":30}'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+jobs:
+  capture:
+    if: ${{ fromJSON(inputs.request).operation != 'stop' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Preparar o projeto
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Preparar o Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Instalar o motor de captura
+        run: python -m pip install -r requirements.txt
+      - name: Instalar Chromium
+        if: ${{ fromJSON(inputs.request).render == true }}
+        run: |
+          python -m pip install -r requirements-render.txt
+          python -m playwright install --with-deps chromium
+      - name: Restaurar pacote anterior
+        if: ${{ fromJSON(inputs.request).resume != '' && fromJSON(inputs.request).resume != null }}
+        uses: actions/download-artifact@v8
+        with:
+          name: site.zip
+          path: resume
+          skip-decompress: true
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(inputs.request).resume }}
+      - name: Capturar páginas e gerar o ZIP
+        env:
+          CAPTURE_REQUEST: ${{ inputs.request }}
+          GH_TOKEN: ${{ github.token }}
+        run: python run_job.py capture
+      - name: Disponibilizar o ZIP
+        id: artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: result/site.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Atualizar o resultado
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_OUTCOME: ${{ steps.artifact.outcome }}
+        run: python3 run_job.py publish
+
+  stop:
+    if: ${{ fromJSON(inputs.request).operation == 'stop' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Preparar o projeto
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Solicitar parada e preservar o ZIP parcial
+        env:
+          CAPTURE_REQUEST: ${{ inputs.request }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 run_job.py stop

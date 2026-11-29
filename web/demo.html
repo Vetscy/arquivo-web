@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+  <title>Demonstração offline — Arquivo Web</title>
+  <style>
+    *{box-sizing:border-box}body{min-height:100vh;margin:0;display:grid;place-items:center;padding:20px;color:#17254a;background:#ecf1ff;font:1rem/1.55 system-ui,sans-serif}
+    main{width:min(100%,510px);padding:28px;border:1px solid #d5dff6;background:#fff;border-radius:18px;box-shadow:0 12px 45px #2e4cb81e}
+    h1{margin:0;font-size:1.65rem;letter-spacing:-.04em}p{color:#536582}label{display:block;font-weight:700;margin-top:15px}
+    select,input,button{display:block;font:inherit;margin-top:5px;border:1px solid #cbd6f0;border-radius:9px;padding:8px 10px;width:100%;background:#f9fbff;color:#17254a}
+    button{margin-top:16px;border-color:#2c50dc;color:#fff;background:#2c50dc;font-weight:700;cursor:pointer}
+    :focus-visible{outline:3px solid #7994ff;outline-offset:3px}a{display:inline-block;margin-top:14px;color:#264dc6}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Demonstração de sessão offline</h1>
+    <p>Escolha um perfil fictício para testar uma sessão local. A demonstração usa apenas esta página e dispensa senha.</p>
+    <form id="demo-form">
+      <label for="profile-name">Nome fictício</label><input id="profile-name" maxlength="45" value="Visitante" required>
+      <label for="role">Perfil de teste</label><select id="role"><option value="Visitante">Visitante</option><option value="Administrador de demonstração">Administrador de demonstração</option></select>
+      <button type="submit">Iniciar sessão de teste</button>
+    </form>
+    <div id="demo-session" aria-live="polite" hidden><p id="profile"></p><button id="leave" type="button">Encerrar sessão</button></div>
+    <a href="./index.html">Voltar para a cópia</a>
+  </main>
+  <script>
+    const form = document.getElementById("demo-form");
+    const session = document.getElementById("demo-session");
+    const profile = document.getElementById("profile");
+    function show(data) {
+      form.hidden = Boolean(data);
+      session.hidden = !data;
+      profile.textContent = data ? data.name + " · " + data.role : "";
+    }
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      show({name: document.getElementById("profile-name").value, role: document.getElementById("role").value});
+    });
+    document.getElementById("leave").addEventListener("click", () => show(null));
+  </script>
+</body>
+</html>

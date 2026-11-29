@@ -1,0 +1,46 @@
+# Arquivo Web
+
+Interface em português para gerar cópias offline de sites públicos. O GitHub Pages serve a interface, e o GitHub Actions baixa os arquivos, executa o Chromium quando solicitado e gera o ZIP. O computador usado para acessar a interface só envia o pedido, acompanha o andamento e baixa o resultado.
+
+## Publicação
+
+1. Crie um repositório no GitHub e envie o conteúdo da pasta deste projeto, incluindo `.github/workflows/`, para a branch padrão. Por exemplo, em uma pasta nova e com um repositório vazio já criado:
+
+   ```sh
+   git init -b main
+   git add .
+   git commit -m "Publicar Arquivo Web"
+   git remote add origin https://github.com/USUARIO/REPOSITORIO.git
+   git push -u origin main
+   ```
+2. No repositório, abra **Settings → Pages** e escolha **GitHub Actions** em **Source**. Se o primeiro push ocorreu antes dessa configuração, execute **Actions → Publicar interface no GitHub Pages → Run workflow**. O endereço publicado aparece em **Settings → Pages**.
+3. Crie um token fine-grained com acesso só a esse repositório. Nas permissões de repositório, selecione **Actions: Read and write**, **Checks: Read-only** e **Contents: Read-only**. Em organizações, pode ser necessário aguardar a aprovação do token.
+4. Na página publicada, clique em **Conectar GitHub** e informe o repositório e o token. O token fica em memória na aba e é enviado apenas à API do GitHub. Ao recarregar a página, será necessário reconectar.
+
+[Configurar o GitHub Pages](https://docs.github.com/pt/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) · [Criar um token fine-grained](https://github.com/settings/personal-access-tokens/new)
+
+## Capturar e baixar
+
+- **Automática** usa a versão online e tenta recuperar uma cópia arquivada quando o site estiver fora do ar. **Site online** usa a versão atual. **Wayback** começa pelo Internet Archive e aceita uma data aproximada.
+- A descoberta ampliada usa sitemaps, feeds, a API pública do WordPress, referências explícitas a arquivos e source maps publicados. A renderização usa Chromium no runner para páginas que dependem de JavaScript. A captura trabalha com páginas e recursos públicos que você tem autorização para copiar.
+- O painel **Atividade** consulta o progresso, o log e o resultado no GitHub. **Parar captura** inicia um segundo workflow curto para solicitar uma parada que preserve a cópia parcial. A solicitação pode aguardar um runner livre.
+- Em **Histórico**, abra uma execução e clique em **Retomar** para reaproveitar o pacote anterior. O pacote precisa estar disponível e pertencer ao mesmo domínio. A retomada reutiliza HTML e arquivos já capturados quando disponíveis.
+- O botão **Baixar ZIP** aponta para o artefato do GitHub. O GitHub pode pedir login para baixá-lo. Os artefatos são guardados por até 14 dias, conforme a política do repositório.
+
+Os logs e os artefatos acompanham as permissões do repositório. Em um repositório público, outras pessoas podem ter acesso aos logs e aos resultados disponíveis. As execuções e o armazenamento seguem as cotas do GitHub. Cada captura tem até 38 minutos de trabalho no motor, mais a preparação e o upload. O pacote tem limite de 2 GiB de conteúdo e cada resposta HTTP tem limite de 128 MiB.
+
+### Executar pela aba Actions
+
+Em **Actions → Capturar site → Run workflow**, use, por exemplo:
+
+```json
+{"url":"https://example.org","pages":30,"depth":4,"mode":"live"}
+```
+
+As chaves adicionais são `wide`, `deep`, `render`, `fallback`, `unlimited`, `demo` (booleanos), `snapshot` (data AAAAMMDD) e `resume` (ID da execução anterior, como texto). O workflow publica o artefato **site.zip**. O pedido de parada também pode ser enviado manualmente com `{"operation":"stop","target":"ID_DA_EXECUÇÃO"}`.
+
+## Abrir a cópia offline
+
+Extraia o arquivo `site.zip` baixado. A pasta inclui o relatório `_relatorio.txt`, os arquivos do site e um servidor local simples para servir os links e recursos da cópia. Com Python 3.9 ou mais novo instalado, abra `INICIAR_SITE.bat` no Windows ou rode `sh INICIAR_SITE.sh` no macOS e Linux.
+
+O pacote contém os arquivos públicos entregues ao navegador. Recursos externos indisponíveis, serviços de autenticação e funções que dependem do backend original podem ficar incompletos. A opção de sessão offline inclui uma página independente, `DEMONSTRACAO_LOCAL.html`, com perfis fictícios. Para adicioná-la a uma cópia existente, copie `web/demo.html` para a raiz da cópia com esse nome.
