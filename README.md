@@ -44,6 +44,6 @@ As chaves adicionais são `wide`, `deep`, `render`, `fallback`, `unlimited`, `de
 
 Extraia o arquivo `site.zip` baixado. A pasta inclui o relatório `_relatorio.txt`, os arquivos do site e um servidor local simples para servir os links e recursos da cópia. Com Python 3.9 ou mais novo instalado, abra `INICIAR_SITE.bat` no Windows ou rode `sh INICIAR_SITE.sh` no macOS e Linux.
 
-O servidor local abre a página solicitada. O relatório identifica recursos que falharam, limites atingidos e dependências dinâmicas. Requisições GET capturadas (como uma textura já gerada) podem ser reproduzidas offline. Criar novas combinações em uma API exige o serviço original ou uma implementação local.
+O servidor local abre a página solicitada. O relatório identifica recursos que falharam, limites atingidos e dependências dinâmicas. Requisições GET capturadas (como uma textura já gerada) podem ser reproduzidas offline. No Skin Creator do Starlight, a página e os modelos abrem localmente. Ao escolher uma cor ou um acessório que gere uma textura nova, o navegador consulta a API pública do Starlight pela internet. As respostas já incluídas no ZIP continuam disponíveis offline.
 
 O pacote contém os arquivos públicos entregues ao navegador. Recursos externos indisponíveis, serviços de autenticação e funções que dependem do backend original podem ficar incompletos. A opção de sessão offline inclui uma página independente, `DEMONSTRACAO_LOCAL.html`, com perfis fictícios. Para adicioná-la a uma cópia existente, copie `web/demo.html` para a raiz da cópia com esse nome.
