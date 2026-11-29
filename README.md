@@ -14,8 +14,9 @@ Interface em português para gerar cópias offline de sites públicos. O GitHub 
    git push -u origin main
    ```
 2. No repositório, abra **Settings → Pages** e escolha **Deploy from a branch → main → / (root)** ou **GitHub Actions** em **Source**. No modo GitHub Actions, se o primeiro push ocorreu antes dessa configuração, execute **Actions → Publicar interface no GitHub Pages → Run workflow**. O endereço publicado aparece em **Settings → Pages**.
-3. Crie um token fine-grained com acesso só a esse repositório. Nas permissões de repositório, selecione **Actions: Read and write**, **Checks: Read-only** e **Contents: Read-only**. Em organizações, pode ser necessário aguardar a aprovação do token.
-4. Na página publicada, clique em **Conectar GitHub** e informe o repositório e o token. O token fica em memória na aba e é enviado apenas à API do GitHub. Ao recarregar a página, será necessário reconectar.
+3. Na página publicada, informe o endereço do site e clique em **Continuar pelo GitHub**. Copie a configuração e abra o link **Capturar site**. Com uma conta com acesso de escrita ao repositório, clique em **Run workflow**, cole a configuração em **Opções avançadas em JSON** e confirme. O endereço e as opções já estão incluídos.
+
+Para iniciar e acompanhar a captura diretamente no painel, use a conexão opcional em **Conectar GitHub**. Ela usa um token fine-grained limitado ao repositório com **Actions: Read and write**, **Checks: Read-only** e **Contents: Read-only**. O token fica em memória na aba e é enviado apenas à API do GitHub.
 
 [Configurar o GitHub Pages](https://docs.github.com/pt/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) · [Criar um token fine-grained](https://github.com/settings/personal-access-tokens/new)
 

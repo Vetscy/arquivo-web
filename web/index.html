@@ -82,12 +82,13 @@
               </div>
             </details>
             <p class="notice notice-error" id="form-error" role="alert" hidden></p>
-            <button class="button button-primary start-button" type="submit" id="start"><span class="play" aria-hidden="true"></span><span>Iniciar captura</span></button>
+            <button class="button button-primary start-button" type="submit" id="start"><span class="play" aria-hidden="true"></span><span id="start-label">Continuar pelo GitHub</span></button>
           </form>
-          <details class="options" id="manual-guide" hidden>
+          <details class="options" id="manual-guide">
             <summary>Iniciar pelo GitHub sem token<span class="chevron" aria-hidden="true"></span></summary>
-            <p class="field-note">Na sua conta do GitHub, clique em <b>Run workflow</b>, cole a URL em <b>Endereço do site</b> e confirme. Para usar as opções desta tela, cole também a configuração no campo JSON.</p>
+            <p class="field-note">Copie a configuração abaixo. Abra o GitHub, clique em <b>Run workflow</b>, cole em <b>Opções avançadas em JSON</b> e confirme. A configuração já inclui o endereço do site. Ao terminar, abra a execução para baixar <b>site.zip</b>.</p>
             <textarea id="manual-options" class="plain-input" rows="2" readonly aria-label="Configuração da captura em JSON"></textarea>
+            <label id="manual-repo-field" class="field-label" hidden>Repositório do GitHub<input id="manual-repo" class="plain-input" placeholder="usuario/repositorio" spellcheck="false"></label>
             <a class="text-button" id="manual-link" target="_blank" rel="noopener">Abrir Capturar site no GitHub</a>
           </details>
         </section>
@@ -158,8 +159,8 @@
     <div class="dialog-title"><h2>Como usar</h2><button type="button" class="close" data-close="help-dialog" aria-label="Fechar">×</button></div>
     <ol class="guide">
       <li>Suba o projeto para seu repositório. Em <b>Settings → Pages</b>, selecione <b>GitHub Actions</b>.</li>
-      <li>Crie um token para o repositório e use <b>Conectar GitHub</b> nesta página.</li>
-      <li>Informe o domínio e inicie a captura. Use <b>Baixar ZIP</b> quando o artefato estiver pronto.</li>
+      <li>Informe o domínio e clique em <b>Continuar pelo GitHub</b>. Siga as instruções para confirmar a captura com sua conta.</li>
+      <li>Quando a execução terminar, abra o resultado no GitHub e baixe <b>site.zip</b>. Para iniciar e acompanhar capturas diretamente nesta página, você também pode usar <b>Conectar GitHub</b> com um token.</li>
       <li>Extraia <code>site.zip</code>. Abra <code>INICIAR_SITE.bat</code> no Windows ou rode <code>sh INICIAR_SITE.sh</code> no macOS ou Linux, com Python 3 instalado.</li>
     </ol>
     <p class="field-note">O artefato fica disponível por até 14 dias. O GitHub pode pedir que você entre na sua conta antes de baixar.</p>
