@@ -187,3 +187,108 @@ if __name__ == "__main__":
         self_test()
     else:
         run()
+
+
+def collect_into(folder, meta, seconds=240, log=print):
+    """Enrich a restored capture using only explicitly public catalog resources."""
+    import time
+    folder = Path(folder)
+    deadline = time.monotonic() + seconds
+    report = {"scope": "public previews and explicitly free templates", "catalog_error": None,
+              "templates": [], "previews": [], "downloaded_bytes": 0,
+              "runtime_tested": False, "deadline_reached": False}
+    observed = meta.setdefault("observed", {})
+    def save(session, u, limit, validate=None):
+        if time.monotonic() >= deadline:
+            report["deadline_reached"] = True
+            raise ValueError("time limit")
+        if u in observed and (folder / observed[u]).is_file():
+            p = folder / observed[u]
+            if validate is not None:
+                validate(p.read_bytes())
+            return "existing"
+        remaining = MAX_TOTAL - report["downloaded_bytes"]
+        if remaining <= 0:
+            raise ValueError("total download limit")
+        raw = retrieve(session, u, min(limit, remaining))
+        if validate is not None:
+            validate(raw)
+        p = folder / destination(u)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(raw)
+        observed[u] = destination(u)
+        report["downloaded_bytes"] += len(raw)
+        return "downloaded"
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            session.headers["User-Agent"] = "ArquivoWeb-public-catalog/1.0"
+            live = json_data(retrieve(session, CATALOG, 8*1024*1024))
+            if not isinstance(live, list):
+                raise ValueError("unexpected catalog")
+            for entry in live:
+                if not free(entry):
+                    continue
+                ident = entry.get("id")
+                base = entry.get("baseUrl")
+                row = {"id": ident, "manifest": None, "assets": [], "errors": []}
+                report["templates"].append(row)
+                if not base_ok(base, ident):
+                    row["errors"].append("invalid public base")
+                    continue
+                if time.monotonic() >= deadline:
+                    report["deadline_reached"] = True
+                    row["errors"].append("time limit")
+                    continue
+                refs = []
+                def validate(raw):
+                    refs.extend(inspect_doc(json_data(raw), ident))
+                try:
+                    row["manifest"] = save(session, base+"template.json", 8*1024*1024, validate)
+                except Exception as exc:
+                    row["errors"].append("manifest: "+str(exc))
+                    continue
+                for key, src in refs:
+                    if time.monotonic() >= deadline:
+                        report["deadline_reached"] = True
+                        row["errors"].append("time limit; remaining assets not attempted")
+                        break
+                    try:
+                        u = asset_url(base, src)
+                        row["assets"].append({"key": key, "url": u, "status": save(session,u,MAX_FILE)})
+                        if u.endswith(".gltf"):
+                            row["errors"].append("GLTF nested references not checked")
+                    except Exception as exc:
+                        row["errors"].append(str(key)+": "+str(exc))
+                log("Template gratuito: "+str(ident)+"; manifest="+str(row["manifest"]))
+            for entry in live:
+                if not isinstance(entry, dict):
+                    continue
+                preview = entry.get("preview")
+                if not isinstance(preview, dict):
+                    continue
+                for key in ("poster","video"):
+                    u = preview.get(key)
+                    if not isinstance(u,str) or not re.fullmatch(
+                        r"https://assets\.creativestar\.store/media/[a-fA-F0-9]{64}\.(?:jpg|jpeg|png|webp|mp4|webm)",u):
+                        continue
+                    if time.monotonic() >= deadline:
+                        report["deadline_reached"] = True
+                        break
+                    try:
+                        report["previews"].append({"url":u,"status":save(session,u,MAX_FILE)})
+                    except Exception as exc:
+                        report["previews"].append({"url":u,"error":str(exc)})
+                if report["deadline_reached"]:
+                    break
+            report["catalog_entries"] = len(live)
+    except Exception as exc:
+        report["catalog_error"] = str(exc)
+    report["manifests_available"] = sum(bool(x["manifest"]) for x in report["templates"])
+    report["templates_without_reported_errors"] = sum(bool(x["manifest"]) and not x["errors"] for x in report["templates"])
+    report["previews_available"] = sum("status" in x for x in report["previews"])
+    p = folder / REPORT
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+    log("Catalogo publico: "+str(report["manifests_available"])+" manifestos; "+str(report["previews_available"])+" previas verificadas.")
+    return report
