@@ -24,6 +24,7 @@ class PackageFrameTests(unittest.TestCase):
                 '<iframe id="missing" src="https://editor.example.org/private.html"></iframe>'
                 '<iframe id="script" src="https://editor.example.org/code.js"></iframe>'
                 '<iframe id="unsafe" src="https://editor.example.org/escape.html"></iframe>'
+                '<iframe id="malformed" src="http://["></iframe>'
                 '</body></html>', encoding="utf-8")
             target = "_external/editor.example.org/canvas/frame_7.html"
             (folder / target).parent.mkdir(parents=True)
@@ -45,6 +46,7 @@ class PackageFrameTests(unittest.TestCase):
             self.assertEqual(soup.find(id="absolute")["src"], "/" + target + "#document")
             self.assertEqual(soup.find(id="relative")["src"], "/" + target)
             self.assertEqual(soup.a["href"], "/canvas/index.html?build=7")
+            self.assertEqual(soup.find(id="malformed")["src"], "http://[")
             for name, url in (("missing", "private.html"), ("script", "code.js"), ("unsafe", "escape.html")):
                 self.assertEqual(soup.find(id=name)["src"], "https://editor.example.org/" + url)
             first = (folder / "editor.html").read_bytes()

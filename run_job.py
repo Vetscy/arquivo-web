@@ -237,7 +237,10 @@ def rewrite_saved_frames(folder, observed, pages):
         soup = BeautifulSoup(html, "html.parser")
         changed = False
         for frame in soup.find_all(("iframe", "frame"), src=True):
-            url, fragment = urldefrag(urljoin(source, frame["src"]))
+            try:
+                url, fragment = urldefrag(urljoin(source, frame["src"]))
+            except (ValueError, TypeError):
+                continue
             target = documents.get(url)
             if target:
                 frame["src"] = "/" + quote(target, safe="/") + ("#" + fragment if fragment else "")
