@@ -189,7 +189,7 @@ if __name__ == "__main__":
         run()
 
 
-def collect_into(folder, meta, seconds=240, log=print):
+def collect_into(folder, meta, seconds=240, log=print, stop=None):
     """Enrich a restored capture using only explicitly public catalog resources."""
     import time
     folder = Path(folder)
@@ -198,8 +198,10 @@ def collect_into(folder, meta, seconds=240, log=print):
               "templates": [], "previews": [], "downloaded_bytes": 0,
               "runtime_tested": False, "deadline_reached": False}
     observed = meta.setdefault("observed", {})
+    def interrupted():
+        return time.monotonic() >= deadline or (stop is not None and stop.is_set())
     def save(session, u, limit, validate=None):
-        if time.monotonic() >= deadline:
+        if interrupted():
             report["deadline_reached"] = True
             raise ValueError("time limit")
         if u in observed and (folder / observed[u]).is_file():
@@ -236,7 +238,7 @@ def collect_into(folder, meta, seconds=240, log=print):
                 if not base_ok(base, ident):
                     row["errors"].append("invalid public base")
                     continue
-                if time.monotonic() >= deadline:
+                if interrupted():
                     report["deadline_reached"] = True
                     row["errors"].append("time limit")
                     continue
@@ -249,7 +251,7 @@ def collect_into(folder, meta, seconds=240, log=print):
                     row["errors"].append("manifest: "+str(exc))
                     continue
                 for key, src in refs:
-                    if time.monotonic() >= deadline:
+                    if interrupted():
                         report["deadline_reached"] = True
                         row["errors"].append("time limit; remaining assets not attempted")
                         break
@@ -272,7 +274,7 @@ def collect_into(folder, meta, seconds=240, log=print):
                     if not isinstance(u,str) or not re.fullmatch(
                         r"https://assets\.creativestar\.store/media/[a-fA-F0-9]{64}\.(?:jpg|jpeg|png|webp|mp4|webm)",u):
                         continue
-                    if time.monotonic() >= deadline:
+                    if interrupted():
                         report["deadline_reached"] = True
                         break
                     try:
