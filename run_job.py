@@ -186,6 +186,13 @@ def validate(data):
     if not isinstance(resume, str) or (resume and not re.fullmatch(r"[1-9][0-9]{0,19}", resume)):
         raise ValueError("Número de execução anterior inválido.")
     result["resume"] = resume
+    catalog = data.get("public_catalog", False)
+    if not isinstance(catalog, bool):
+        raise ValueError("Opção inválida: public_catalog.")
+    if catalog:
+        if mode != "live" or urlsplit(url).hostname != "creativestar.store":
+            raise ValueError("public_catalog é específico do catálogo público CreativeStar em modo live.")
+        result["public_catalog"] = True
     return result
 
 
@@ -388,6 +395,23 @@ def capture(raw, folder, result, state, previous, time_limit):
         job_meta = {**job, "archived": engine.wayback, "resolved_snapshot": engine.snapshot,
                     "entry": entry if entry in engine.written else "index.html", "observed": observed,
                     "entry_fragment": entry_fragment, "page_map": page_map}
+        if job.get("public_catalog") and not stop.is_set():
+            from capture_free_templates import collect_into
+            activity.progress(98, "Coletando catálogo público e templates gratuitos")
+            try:
+                catalog_report = collect_into(folder, job_meta, seconds=240, log=activity.log)
+                if (catalog_report.get("catalog_error") or catalog_report.get("deadline_reached")
+                        or any(x.get("errors") for x in catalog_report.get("templates", []))
+                        or any(x.get("error") for x in catalog_report.get("previews", []))):
+                    status = "paused" if status != "failed" else status
+                activity.progress(98, "Catálogo público processado",
+                                  free_manifests=catalog_report.get("manifests_available", 0),
+                                  public_previews=catalog_report.get("previews_available", 0))
+            except Exception as exc:
+                activity.log("Coleta do catálogo incompleta: " + type(exc).__name__)
+                status = "paused" if status != "failed" else status
+        elif job.get("public_catalog"):
+            activity.log("Catálogo não processado: a captura foi interrompida.")
         package(folder, result, job_meta)
     finally:
         activity.done.set()
