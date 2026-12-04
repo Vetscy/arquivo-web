@@ -14,7 +14,7 @@ import urllib.request
 import zipfile
 from collections import deque
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urldefrag, urlencode, urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 CAPTURE_NAME = "Arquivo Web"
@@ -216,6 +216,36 @@ def restore(source, folder, url):
     return prior
 
 
+def rewrite_saved_frames(folder, observed, pages):
+    """Resolve iframes já presentes no HTML usando somente documentos salvos."""
+    from bs4 import BeautifulSoup
+
+    documents = {url: path for url, path in {**observed, **pages}.items()
+                 if path.lower().endswith((".html", ".htm"))}
+    sources = {}
+    for url, path in {**observed, **pages}.items():
+        if path.lower().endswith((".html", ".htm")):
+            sources[path] = url
+    for path, source in sources.items():
+        file = folder / path
+        try:
+            html = file.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if not re.search(r"<(?:iframe|frame)\b", html, re.I):
+            continue
+        soup = BeautifulSoup(html, "html.parser")
+        changed = False
+        for frame in soup.find_all(("iframe", "frame"), src=True):
+            url, fragment = urldefrag(urljoin(source, frame["src"]))
+            target = documents.get(url)
+            if target:
+                frame["src"] = "/" + quote(target, safe="/") + ("#" + fragment if fragment else "")
+                changed = True
+        if changed:
+            file.write_text(str(soup), encoding="utf-8")
+
+
 def package(folder, result, job):
     folder.mkdir(parents=True, exist_ok=True)
     result.parent.mkdir(parents=True, exist_ok=True)
@@ -237,6 +267,7 @@ def package(folder, result, job):
         return valid
 
     job = {**job, "observed": existing(job.get("observed", {})), "page_map": existing(job.get("page_map", {}))}
+    rewrite_saved_frames(folder, job["observed"], job["page_map"])
     metadata = folder / "_arquivo_web" / "captura.json"
     metadata.parent.mkdir(parents=True, exist_ok=True)
     metadata.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")

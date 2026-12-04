@@ -77,6 +77,7 @@ const originals = {
   "https://editor.example.org/data?mode=one": "/_external/editor.example.org/data_one.json",
   "https://editor.example.org/worker.js?kind=one": "/_external/editor.example.org/worker_one.js",
   "https://editor.example.org/shared.js?kind=two": "/_external/editor.example.org/shared_two.js",
+  "https://editor.example.org/embedded/index.html": "/_external/editor.example.org/embedded/index.html",
   "https://cdn.example.org/image.png?v=1": "/_external/cdn.example.org/image_1.png",
   "https://cdn.example.org/audio.ogg?v=1": "/_external/cdn.example.org/audio_1.ogg",
   "https://cdn.example.org/captions.vtt?v=1": "/_external/cdn.example.org/captions_1.vtt",
@@ -200,7 +201,15 @@ async function main() {
     frame.setAttribute("src", "https://studio.example.org/editor?mode=free#/other");
     assert.ok(frame.src.endsWith("/index_free.html#/other"));
     frame.src = "https://editor.example.org/account";
-    assert.equal(frame.src, "https://editor.example.org/account");
+    assert.equal(frame.src, location.origin + pages["https://editor.example.org/account"]);
+    frame.src = "https://editor.example.org/embedded/index.html#document";
+    assert.equal(frame.src, location.origin + originals["https://editor.example.org/embedded/index.html"] + "#document");
+    frame.setAttribute("src", "/embedded/index.html#attribute");
+    assert.ok(frame.src.endsWith("/embedded/index.html#attribute"));
+    frame.src = "https://editor.example.org/lazy.js?dpl=build";
+    assert.equal(frame.src, "https://editor.example.org/lazy.js?dpl=build");
+    frame.src = "https://editor.example.org/missing.html";
+    assert.equal(frame.src, "https://editor.example.org/missing.html");
   }
   const form = new HTMLFormElement();
   form.action = "https://editor.example.org/data?mode=one";

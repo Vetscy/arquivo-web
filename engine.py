@@ -204,6 +204,7 @@ class SiteDownloader:
         self.page_hosts = {self.root_host, *(self._strip(urlparse(value).netloc) for value in self.extra_urls)}
         self.settle_ms = max(1000, min(int(settle_ms), 15000))
         self.dependencies = set()
+        self.dependency_queue = deque()  # imports/chunks confirmados têm prioridade entre páginas
         self.scanned_scripts = set()
         self.script_documents = {}
         self.external_pages = set()
@@ -607,8 +608,38 @@ class SiteDownloader:
                     # Uma tentativa especulativa anterior não esgota a referência agora confirmada.
                     self.assets.pop(url, None)
                     self.extra.append(url)
+                    self.dependency_queue.append(url)
         for warning in warnings:
             self.limitations.add(f"Dependência dinâmica não resolvida: {warning} ({script_url})")
+
+    def fetch_declared_dependencies(self, max_downloads=64):
+        """Consome um lote limitado de referências confirmadas antes da próxima página.
+
+        A fila separada impede que imports/chunks aguardem todo o sitemap. O
+        limite por lote mantém páginas progredindo mesmo em grafos grandes; o
+        limite global de descoberta, o orçamento de disco e a parada continuam
+        sendo aplicados. Não promove URLs especulativas de ``extra``.
+        """
+        attempted = 0
+        while attempted < max_downloads and not self.stop.is_set():
+            with self._lock:
+                if not self.dependency_queue:
+                    break
+                url = self.dependency_queue.popleft()
+                if url in self.assets:
+                    # Já salvo, tentado ou em andamento no pool de extras.
+                    continue
+            attempted += 1
+            try:
+                self.asset(url, quiet=True)
+            except Exception as exc:
+                # Uma dependência inválida não impede salvar as demais páginas.
+                with self._lock:
+                    self.assets[url] = None
+                    self.failed_urls.append(url)
+                detail = str(exc).splitlines()
+                self.log(f"  Erro em dependência declarada: {(detail[0] if detail else type(exc).__name__)[:160]}")
+        return attempted
 
 
     def discover_in_js(self, text, js_url, depth=0):
@@ -1321,8 +1352,9 @@ class SiteDownloader:
                 self.discover_cdx(todo)
             self._prog("prep", 5, 5, "Começando as páginas")
 
-            # Um laço só: páginas primeiro; arquivos extras quando a fila esvazia. Se um extra (JS...) revelar
-            # páginas novas, elas voltam para a fila e são baixadas também (nada fica esquecido em "fila").
+            # Imports/chunks declarados recebem um lote antes de cada página.
+            # Outros extras aguardam o fim da fila de páginas; não promovemos
+            # toda a descoberta especulativa em detrimento das páginas pedidas.
             # Os extras são baixados em paralelo (várias conexões ao mesmo tempo) — é o que mais pesa em
             # velocidade, já que antes era um arquivo de cada vez, esperando a resposta pra só então pedir o próximo.
             EXTRA_WORKERS = 10
@@ -1330,6 +1362,13 @@ class SiteDownloader:
             extras_announced = False
             extra_inflight = {}
             while not self.stop.is_set():
+                # Não soma um download na thread principal aos dez workers ativos.
+                if not extra_inflight and self.fetch_declared_dependencies():
+                    finished = self.pages_done + self.pages_failed
+                    self._prog("paginas", finished, finished + len(todo),
+                               f"Recursos sob demanda · {len(self.written)} arquivos salvos")
+                if self.stop.is_set():
+                    break
                 if todo:
                     url, depth = todo.popleft()
                     finished = self.pages_done + self.pages_failed
@@ -1495,7 +1534,7 @@ class SiteDownloader:
         self.write("_arquivo_web/cobertura.json", diagnostic)
 
         status = "Parcial" if self.stop.is_set() or self.limitations or self.failed_urls else "Concluído"
-        nfiles = len([f for f in self.written if not f.startswith("_")])
+        nfiles = len(self.written)
         self.log(f"\n{status}! {self.pages_done} páginas, {nfiles} arquivos, {len(self.failed_urls)} falhas.")
         if self.techs:
             self.log("Tecnologias detectadas: " + ", ".join(sorted(self.techs)))

@@ -4,6 +4,7 @@
 function replayCapturedResponses(files, source, pages = {}) {
   const captured = new Map();
   const documents = new Map();
+  const framedDocuments = new Map();
   const saved = new Set();
   const origin = window.location.origin;
   let page;
@@ -35,8 +36,14 @@ function replayCapturedResponses(files, source, pages = {}) {
   }
   collect(files, captured);
   collect(pages, documents);
+  // Um iframe pode ter sido observado como recurso HTML, sem entrar na fila de páginas.
+  // Essa resposta ainda pode ser reproduzida; não a confundimos com navegação da SPA.
+  for (const [url, filename] of captured) {
+    if (/\.html?$/i.test(new URL(filename, origin).pathname)) framedDocuments.set(url, filename);
+  }
+  for (const [url, filename] of documents) framedDocuments.set(url, filename);
 
-  function local(value) {
+  function local(value, index = captured) {
     if (typeof value !== "string" && !(value instanceof URL)) return value;
     try {
       let url = new URL(value, page);
@@ -62,7 +69,7 @@ function replayCapturedResponses(files, source, pages = {}) {
         }
       }
       for (const candidate of candidates) {
-        const filename = captured.get(candidate.href);
+        const filename = index.get(candidate.href);
         if (filename !== undefined) return filename + fragment;
       }
       return value;
@@ -146,8 +153,8 @@ function replayCapturedResponses(files, source, pages = {}) {
   resource(window.HTMLVideoElement, ["poster"]);
   resource(window.HTMLTrackElement, ["src"]);
   resource(window.HTMLAnchorElement, ["href"], localPage);
-  resource(window.HTMLIFrameElement, ["src"], localPage);
-  resource(window.HTMLFrameElement, ["src"], localPage);
+  resource(window.HTMLIFrameElement, ["src"], value => local(value, framedDocuments));
+  resource(window.HTMLFrameElement, ["src"], value => local(value, framedDocuments));
 
   for (const name of ["Audio", "Worker", "SharedWorker"]) {
     const Constructor = window[name];

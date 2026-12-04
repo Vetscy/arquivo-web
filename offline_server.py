@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent
 POLICY = (
     "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; "
     "style-src 'self' 'unsafe-inline' data:; connect-src 'self'; form-action 'none'; "
-    "base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
+    "base-uri 'none'; object-src 'none'; frame-ancestors 'self'"
 )
 STARLIGHT_ORIGIN = "https://starlightskins.lunareclipse.studio"
 STARLIGHT_PATHS = ("/create-skin/", "/render/skin-creator/", "/dev-tools/skin-creator-color/",

@@ -25,6 +25,8 @@ SOURCE = "https://editor.example.org/workspace/"
 WORKSPACE = "_external/editor.example.org/workspace/index.html"
 EDITOR_URL = "https://studio.example.org/editor?mode=captured"
 EDITOR_FILE = "_external/studio.example.org/editor/index_captured.html"
+FRAME_URL = "https://editor.example.org/embedded/index.html"
+FRAME_FILE = "_external/editor.example.org/embedded/index.html"
 
 
 def replay_fixture():
@@ -36,6 +38,7 @@ def replay_fixture():
         "https://editor.example.org/worker.js?v=1": "_external/editor.example.org/worker_one.js",
         "https://editor.example.org/worker-dependency.js?v=2": "_external/editor.example.org/dependency_two.js",
         EDITOR_URL: EDITOR_FILE,
+        FRAME_URL: FRAME_FILE,
     }
     page_map = {SOURCE: WORKSPACE, EDITOR_URL: EDITOR_FILE}
     urls = {url: "/" + quote(name, safe="/") for url, name in observed.items()}
@@ -49,6 +52,7 @@ def replay_fixture():
             '</head><body><h1>Captured workspace</h1><div id="styled">Style fixture</div></body></html>'
         ),
         EDITOR_FILE: '<!doctype html><html><body><h1 id="editor-ready">Captured editor</h1></body></html>',
+        FRAME_FILE: '<!doctype html><html><body><h1 id="embedded-ready">Captured embedded document</h1></body></html>',
         "_arquivo_web_replay.js": replay,
         observed["https://editor.example.org/lazy.js?dpl=one"]: 'window.lazyResult = "captured chunk";',
         observed["https://assets.example.org/editor.css?v=3"]: "#styled { color: rgb(12, 34, 56); }",
@@ -216,6 +220,29 @@ class ReplayBrowserTests(unittest.TestCase):
         self.assertEqual(self.page.locator("#editor-ready").inner_text(), "Captured editor")
         self.assertEqual(self.page.url, expected)
         self.assertIn(("GET", self.origin + "/" + EDITOR_FILE), self.requests)
+
+    def test_same_origin_iframe_observed_as_html_loads_without_page_map(self):
+        # FRAME_URL está em observed e deliberadamente ausente de page_map.
+        expected = self.origin + "/" + FRAME_FILE
+        with self.page.expect_response(expected, timeout=5000) as loaded:
+            self.page.evaluate("""url => {
+                const frame = document.createElement('iframe');
+                frame.id = 'captured-frame';
+                frame.title = 'Captured embedded document';
+                frame.setAttribute('src', url + '#canvas');
+                document.body.append(frame);
+            }""", FRAME_URL)
+        self.assertEqual(loaded.value.status, 200)
+        policy = loaded.value.headers.get("content-security-policy", "")
+        self.assertIn("frame-ancestors 'self'", policy)
+        self.assertIn("connect-src 'self'", policy)
+        embedded = self.page.frame_locator("#captured-frame").locator("#embedded-ready")
+        embedded.wait_for(state="visible", timeout=5000)
+        self.assertEqual(embedded.inner_text(), "Captured embedded document")
+        frame = self.page.locator("#captured-frame")
+        self.assertEqual(frame.evaluate("node => node.src"), expected + "#canvas")
+        self.assertEqual(frame.evaluate("node => node.contentWindow.location.origin"), self.origin)
+        self.assertIn(("GET", expected), self.requests)
 
 
 if __name__ == "__main__":
