@@ -349,6 +349,24 @@ def capture(raw, folder, result, state, previous, time_limit):
     timer = threading.Timer(time_limit, time_up)
     timer.daemon = True
     timer.start()
+    catalog_meta = {"observed": dict((prior or {}).get("observed", {}))}
+    catalog_incomplete = False
+    if job.get("public_catalog"):
+        from capture_free_templates import collect_into
+        activity.progress(2, "Prioridade: templates gratuitos e recursos do catálogo público")
+        try:
+            catalog_report = collect_into(folder, catalog_meta, seconds=min(240, max(1, time_limit // 3)),
+                                          log=activity.log, stop=stop)
+            catalog_incomplete = bool(catalog_report.get("catalog_error") or catalog_report.get("deadline_reached")
+                                      or any(x.get("errors") for x in catalog_report.get("templates", []))
+                                      or any(x.get("error") for x in catalog_report.get("previews", [])))
+            activity.progress(4, "Catálogo público processado",
+                              free_manifests=catalog_report.get("manifests_available", 0),
+                              public_previews=catalog_report.get("previews_available", 0),
+                              catalog_error=catalog_report.get("catalog_error"))
+        except Exception as exc:
+            activity.log("Coleta prioritária incompleta: " + type(exc).__name__)
+            catalog_incomplete = True
     def report_progress(percent, note):
         activity.progress(percent, note, pages=engine.pages_done, files=len(engine.written),
                           failures=len(set(engine.failed_urls)))
@@ -395,23 +413,10 @@ def capture(raw, folder, result, state, previous, time_limit):
         job_meta = {**job, "archived": engine.wayback, "resolved_snapshot": engine.snapshot,
                     "entry": entry if entry in engine.written else "index.html", "observed": observed,
                     "entry_fragment": entry_fragment, "page_map": page_map}
-        if job.get("public_catalog") and not stop.is_set():
-            from capture_free_templates import collect_into
-            activity.progress(98, "Coletando catálogo público e templates gratuitos")
-            try:
-                catalog_report = collect_into(folder, job_meta, seconds=240, log=activity.log)
-                if (catalog_report.get("catalog_error") or catalog_report.get("deadline_reached")
-                        or any(x.get("errors") for x in catalog_report.get("templates", []))
-                        or any(x.get("error") for x in catalog_report.get("previews", []))):
-                    status = "paused" if status != "failed" else status
-                activity.progress(98, "Catálogo público processado",
-                                  free_manifests=catalog_report.get("manifests_available", 0),
-                                  public_previews=catalog_report.get("previews_available", 0))
-            except Exception as exc:
-                activity.log("Coleta do catálogo incompleta: " + type(exc).__name__)
-                status = "paused" if status != "failed" else status
-        elif job.get("public_catalog"):
-            activity.log("Catálogo não processado: a captura foi interrompida.")
+        if catalog_incomplete and status != "failed":
+            status = "paused"
+        # Preserve the prioritized public resources even when the page crawler times out.
+        observed.update(catalog_meta["observed"])
         package(folder, result, job_meta)
     finally:
         activity.done.set()
