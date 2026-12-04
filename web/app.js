@@ -214,39 +214,62 @@ function syncForm() {
   get("snapshot-field").hidden = mode !== "archive";
   get("fallback").disabled = mode === "archive";
   get("render").disabled = mode === "archive";
+  get("settle-ms").disabled = get("render").disabled || !get("render").checked;
   get("pages").disabled = unlimited;
   get("depth").disabled = unlimited;
+  syncManualOptions();
 }
 
 get("capture-form").addEventListener("change", syncForm);
 syncForm();
 
-function captureRequest() {
-  const original = get("url").value.trim().replace(/\\/g, "/");
+function captureUrl(value, label = "Endereço do site") {
+  const original = value.trim().replace(/\\/g, "/");
+  if (!original || original.length > 1500 || /[\x00-\x20\x7f]/.test(original)) {
+    throw new Error(`${label}: informe um endereço web válido de até 1.500 caracteres.`);
+  }
   const address = /^[a-z][a-z0-9+.-]*:\/\//i.test(original) ? original : `https://${original.replace(/^\/+/, "")}`;
   let url;
   try {
     url = new URL(address);
   } catch {
-    throw new Error("Informe um endereço web válido.");
+    throw new Error(`${label}: informe um endereço web válido.`);
   }
   if (!["http:", "https:"].includes(url.protocol) || !url.hostname.includes(".") ||
-      url.username || url.password || (url.port && !["80", "443"].includes(url.port))) {
-    throw new Error("Informe um endereço HTTP ou HTTPS público.");
+      url.username || url.password || /^https?:\/\/[^/?#]*@/i.test(address) ||
+      (url.port && !["80", "443"].includes(url.port))) {
+    throw new Error(`${label}: informe um endereço HTTP ou HTTPS público, sem usuário ou senha.`);
   }
-  url.hash = "";
+  return url.href;
+}
+
+function captureInteger(field, label, fallback, minimum, maximum) {
+  const value = get(field).value === "" ? fallback : Number(get(field).value);
+  if (!Number.isInteger(value) || value < minimum || value > maximum) {
+    throw new Error(`${label}: informe um número inteiro entre ${num.format(minimum)} e ${num.format(maximum)}.`);
+  }
+  return value;
+}
+
+function captureRequest() {
+  const url = captureUrl(get("url").value);
+  const extraLines = get("extra-urls").value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (extraLines.length > 10) throw new Error("Informe no máximo 10 outros endereços do aplicativo, um por linha.");
+  const extraUrls = [...new Set(extraLines.map((line, index) => captureUrl(line, `Outro endereço ${index + 1}`)))].filter((item) => item !== url);
   const mode = get("capture-form").elements.mode.value;
   const request = {
     id: crypto.randomUUID().split("-").slice(0, 2).join(""),
     operation: "capture",
-    url: url.href,
+    url,
     mode,
     snapshot: mode === "archive" ? get("snapshot").value.replaceAll("-", "") : "",
-    pages: Number(get("pages").value || 100),
-    depth: Number(get("depth").value || 0),
+    pages: get("unlimited").checked ? 100 : captureInteger("pages", "Máximo de páginas", 100, 1, 1000000),
+    depth: get("unlimited").checked ? 12 : captureInteger("depth", "Profundidade", 12, 0, 1000),
+    settle_ms: captureInteger("settle-ms", "Espera após abrir cada página", 2500, 1000, 15000),
+    extra_urls: extraUrls,
     resume: get("resume-source").value,
   };
-  for (const field of ["wide", "deep", "render", "fallback", "unlimited", "demo"]) {
+  for (const field of ["wide", "deep", "bundles", "render", "fallback", "unlimited", "demo"]) {
     request[field] = !get(field).disabled && get(field).checked;
   }
   if (request.unlimited) {
@@ -481,6 +504,7 @@ get("stop").addEventListener("click", async () => {
 function clearResume() {
   get("resume-source").value = "";
   get("resume-notice").hidden = true;
+  syncManualOptions();
 }
 
 get("clear-resume").addEventListener("click", clearResume);
@@ -493,6 +517,9 @@ get("resume").addEventListener("click", () => {
   get("pages").value = request.pages;
   get("depth").value = request.depth;
   for (const field of ["wide", "deep", "render", "fallback", "unlimited", "demo"]) get(field).checked = request[field];
+  get("bundles").checked = request.bundles !== false;
+  get("settle-ms").value = Number.isInteger(request.settle_ms) ? request.settle_ms : 2500;
+  get("extra-urls").value = Array.isArray(request.extra_urls) ? request.extra_urls.filter((value) => typeof value === "string").join("\n") : "";
   get("resume-source").value = currentRun.id;
   get("resume-label").textContent = `Retomando a execução #${currentRun.run_number}`;
   get("resume-notice").hidden = false;

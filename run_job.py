@@ -135,7 +135,7 @@ class Progress:
 
 def validate(data):
     from engine import normalize_url
-    from network import public_url
+    from network import NetworkError, public_url
 
     if not isinstance(data, dict):
         raise ValueError("Informe as opções no formato JSON.")
@@ -143,7 +143,10 @@ def validate(data):
     if not isinstance(url, str) or not url.strip() or len(url) > 1500:
         raise ValueError("Informe o endereço do site.")
     url = normalize_url(url)
-    public_url(url)
+    try:
+        public_url(url)
+    except NetworkError as exc:
+        raise ValueError(str(exc)) from exc
     mode = data.get("mode", "auto")
     if mode not in {"auto", "live", "archive"}:
         raise ValueError("Modo de captura inválido.")
@@ -153,17 +156,32 @@ def validate(data):
             raise ValueError("Use o formato AAAAMMDD para a data.")
         datetime.datetime.strptime(snapshot, "%Y%m%d")
     result = {"url": url, "mode": mode, "snapshot": snapshot or ""}
-    for key, default in {"wide": True, "deep": True, "unlimited": False,
+    for key, default in {"wide": True, "deep": True, "unlimited": False, "bundles": True,
                          "render": mode != "archive", "demo": False, "fallback": False}.items():
         value = data.get(key, default)
         if not isinstance(value, bool):
             raise ValueError(f"Opção inválida: {key}.")
         result[key] = value
-    for key, default, minimum, maximum in (("pages", 100, 1, 1000000), ("depth", 12, 0, 1000)):
+    for key, default, minimum, maximum in (("pages", 100, 1, 1000000), ("depth", 12, 0, 1000),
+                                          ("settle_ms", 2500, 1000, 15000)):
         value = data.get(key, default)
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError(f"Informe {key} entre {minimum} e {maximum}.")
         result[key] = value
+    extra_urls = data.get("extra_urls", [])
+    if not isinstance(extra_urls, list) or len(extra_urls) > 10:
+        raise ValueError("Informe no máximo 10 endereços adicionais em extra_urls.")
+    result["extra_urls"] = []
+    for value in extra_urls:
+        if not isinstance(value, str) or not value.strip() or len(value) > 1500:
+            raise ValueError("Endereço adicional inválido.")
+        value = normalize_url(value)
+        try:
+            public_url(value)
+        except NetworkError as exc:
+            raise ValueError("Endereço adicional inválido: " + str(exc)) from exc
+        if value != url and value not in result["extra_urls"]:
+            result["extra_urls"].append(value)
     resume = data.get("resume", "")
     if not isinstance(resume, str) or (resume and not re.fullmatch(r"[1-9][0-9]{0,19}", resume)):
         raise ValueError("Número de execução anterior inválido.")
@@ -201,15 +219,36 @@ def restore(source, folder, url):
 def package(folder, result, job):
     folder.mkdir(parents=True, exist_ok=True)
     result.parent.mkdir(parents=True, exist_ok=True)
+
+    def existing(index):
+        valid = {}
+        root = folder.resolve()
+        for url, path in index.items() if isinstance(index, dict) else ():
+            if (not isinstance(url, str) or not isinstance(path, str) or not path or path.startswith("/")
+                    or len(path) > 4096 or "\\" in path or any(ord(char) < 32 for char in path)
+                    or any(part in {".", ".."} for part in path.split("/"))):
+                continue
+            try:
+                candidate = (root / path).resolve()
+                if candidate.is_relative_to(root) and candidate.is_file():
+                    valid[url] = path
+            except (OSError, ValueError):
+                continue
+        return valid
+
+    job = {**job, "observed": existing(job.get("observed", {})), "page_map": existing(job.get("page_map", {}))}
     metadata = folder / "_arquivo_web" / "captura.json"
     metadata.parent.mkdir(parents=True, exist_ok=True)
     metadata.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
-    if job.get("render") or job.get("observed"):
+    if job.get("render") or job.get("bundles") or job.get("extra_urls") or job.get("observed"):
         files = {url: "/" + quote(path, safe="/") for url, path in job.get("observed", {}).items()
                  if isinstance(path, str) and not path.startswith("/") and ".." not in path.split("/")}
+        pages = {url: "/" + quote(path, safe="/") for url, path in job["page_map"].items()
+                 if path.lower().endswith((".html", ".htm"))}
         script = (ROOT / "replay.js").read_text(encoding="utf-8")
         (folder / "_arquivo_web_replay.js").write_text(
-            script + "\nreplayCapturedResponses(" + json.dumps(files) + ", document.currentScript.dataset.source);",
+            script + "\nreplayCapturedResponses(" + json.dumps(files) + ", document.currentScript.dataset.source, "
+            + json.dumps(pages) + ");",
             encoding="utf-8")
     shutil.copyfile(ROOT / "offline_server.py", folder / "_servidor.py")
     (folder / "INICIAR_SITE.bat").write_bytes(
@@ -280,16 +319,20 @@ def capture(raw, folder, result, state, previous, time_limit):
         auto_wayback=job["mode"] == "auto", wayback=job["mode"] == "archive" or bool(prior and prior.get("archived")),
         fallback=job["fallback"], snapshot=job["snapshot"] or (prior or {}).get("resolved_snapshot", ""),
         render_js=job["render"], resume=bool(prior), log=activity.log, progress=report_progress, stop=stop,
+        bundles=job["bundles"], extra_urls=job["extra_urls"], settle_ms=job["settle_ms"],
     )
     succeeded = False
     try:
         succeeded = engine.run()
     except Exception as exc:
         activity.log(f"A captura foi interrompida por um erro: {type(exc).__name__}: {exc}")
+        engine.limitations.add("A execução foi interrompida por um erro: " + type(exc).__name__)
         if engine.pages_done:
             stop.set()
     finally:
         timer.cancel()
+        # A cópia parcial também precisa informar por que parou, mesmo se run() falhar antes do finally.
+        engine.write_report()
 
     partial = stop.is_set() or engine.limitations or engine.failed_urls
     status = "failed" if not engine.pages_done else "paused" if partial or not succeeded else "complete"
@@ -297,11 +340,20 @@ def capture(raw, folder, result, state, previous, time_limit):
     try:
         activity.progress(98, "Compactando a cópia")
         entry = engine.local_path(engine.clean_url(engine.page_url), page=True)
+        entry_fragment = urlsplit(engine.page_url).fragment
         observed = dict((prior or {}).get("observed", {}))
         observed.update({url: path for url, path in engine.assets.items() if path in engine.written})
         observed.update(engine.observed)
+        page_map = dict((prior or {}).get("page_map", {}))
+        page_map.update(engine.page_files)
+        if entry not in engine.written:
+            for page_url, path in page_map.items():
+                if path in engine.written:
+                    entry, entry_fragment = path, urlsplit(page_url).fragment
+                    break
         job_meta = {**job, "archived": engine.wayback, "resolved_snapshot": engine.snapshot,
-                    "entry": entry if entry in engine.written else "index.html", "observed": observed}
+                    "entry": entry if entry in engine.written else "index.html", "observed": observed,
+                    "entry_fragment": entry_fragment, "page_map": page_map}
         package(folder, result, job_meta)
     finally:
         activity.done.set()
