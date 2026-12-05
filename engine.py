@@ -218,6 +218,7 @@ class SiteDownloader:
         self._lock = threading.Lock()  # protege self.assets/self.written/contadores quando baixa em paralelo
         self.planned = set()      # páginas planejadas (chave = caminho local)
         self.extra = []           # arquivos extras a baixar (sitemap / CDX / WordPress)
+        self.priority_assets = []  # recursos de previa descobertos em sessao isolada, baixados anonimamente
         self.limitations = set()
         self.observed = {}  # URL de GET vista no navegador -> arquivo que existe no ZIP
         self.page_files = {}  # páginas HTML salvas, separadas das respostas de recursos
@@ -1282,6 +1283,16 @@ class SiteDownloader:
         if self.stop.is_set():
             self.write_report()
             return False
+        if self.priority_assets:
+            self.log("Verificando %d candidatos de previa por GET sem autenticacao." % len(self.priority_assets))
+            # Bounded concurrency, with cancellation honored before dispatching each batch.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                for offset in range(0, len(self.priority_assets), 16):
+                    if self.stop.is_set():
+                        break
+                    batch = self.priority_assets[offset:offset + 16]
+                    for _ in pool.map(lambda url: self.asset(url, quiet=True), batch):
+                        pass
         if self.maximo:
             self.log("Descoberta ampliada ativada para recursos públicos referenciados.")
         self.log(f"Começando pela página solicitada: {self.page_url}")

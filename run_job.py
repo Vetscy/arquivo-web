@@ -193,6 +193,18 @@ def validate(data):
         if mode != "live" or urlsplit(url).hostname != "creativestar.store":
             raise ValueError("public_catalog é específico do catálogo público CreativeStar em modo live.")
         result["public_catalog"] = True
+    auth = data.get("ccleaf_auth", False)
+    if not isinstance(auth, bool):
+        raise ValueError("ccleaf_auth precisa ser booleano.")
+    if auth:
+        hosts = {"ccleaf.com", "app.ccleaf.com"}
+        if (mode != "live" or not result["render"] or result["fallback"]
+                or any(urlsplit(value).scheme != "https" or urlsplit(value).hostname not in hosts
+                       for value in [url, *result["extra_urls"]])):
+            raise ValueError("ccleaf_auth exige modo live, Chromium e URLs HTTPS do ccLeaf.")
+        if result["resume"]:
+            raise ValueError("Para a primeira captura autenticada, nao restaure outro pacote.")
+        result["ccleaf_auth"] = True
     return result
 
 
@@ -367,6 +379,26 @@ def capture(raw, folder, result, state, previous, time_limit):
         except Exception as exc:
             activity.log("Coleta prioritária incompleta: " + type(exc).__name__)
             catalog_incomplete = True
+    auth_report = None
+    if job.get("ccleaf_auth"):
+        from ccleaf_discovery import collect
+        activity.progress(1, "Autenticando e descobrindo catalogo ccLeaf")
+        auth_report = collect(stop, activity.log, seconds=min(720, max(1, time_limit // 3)))
+        activity.progress(4, "Descoberta ccLeaf concluida",
+                          authenticated=auth_report["authenticated"],
+                          animations_found=len(auth_report["editors"]),
+                          editors_inspected=auth_report["editors_inspected"],
+                          preview_candidates=len(auth_report["preview_candidates"]))
+        if not auth_report["authenticated"]:
+            activity.log("Login nao confirmado; nenhuma captura autenticada sera alegada.")
+            catalog_incomplete = True
+        elif auth_report["limitations"]:
+            catalog_incomplete = True
+        # Preserve only sanitized discovery data; never archive session, HTML or API responses.
+        report_dir = folder / "_arquivo_web"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        (report_dir / "ccleaf_discovery.json").write_text(
+            json.dumps(auth_report, ensure_ascii=False, indent=2), encoding="utf-8")
     def report_progress(percent, note):
         activity.progress(percent, note, pages=engine.pages_done, files=len(engine.written),
                           failures=len(set(engine.failed_urls)))
@@ -380,9 +412,20 @@ def capture(raw, folder, result, state, previous, time_limit):
         render_js=job["render"], resume=bool(prior), log=activity.log, progress=report_progress, stop=stop,
         bundles=job["bundles"], extra_urls=job["extra_urls"], settle_ms=job["settle_ms"],
     )
+    if auth_report is not None:
+        engine.priority_assets = auth_report["preview_candidates"]
+        engine.limitations.add("ccLeaf: login usado apenas para descoberta; downloads independentes sem credenciais.")
+        for note in auth_report["limitations"]:
+            engine.limitations.add(note)
+        if not auth_report["authenticated"]:
+            engine.limitations.add("ccLeaf: autenticacao nao confirmada.")
     succeeded = False
     try:
-        succeeded = engine.run()
+        if auth_report is None or auth_report["authenticated"]:
+            succeeded = engine.run()
+        else:
+            stop.set()
+            activity.log("Captura interrompida antes da coleta: autenticacao nao confirmada.")
     except Exception as exc:
         activity.log(f"A captura foi interrompida por um erro: {type(exc).__name__}: {exc}")
         engine.limitations.add("A execução foi interrompida por um erro: " + type(exc).__name__)
@@ -392,6 +435,16 @@ def capture(raw, folder, result, state, previous, time_limit):
         timer.cancel()
         # A cópia parcial também precisa informar por que parou, mesmo se run() falhar antes do finally.
         engine.write_report()
+        if auth_report is not None:
+            candidates = auth_report["preview_candidates"]
+            auth_report["public_previews_downloaded"] = sum(
+                bool(engine.assets.get(url) and engine.assets[url] in engine.written) for url in candidates)
+            auth_report["public_previews_missing"] = len(candidates) - auth_report["public_previews_downloaded"]
+            (folder / "_arquivo_web" / "ccleaf_discovery.json").write_text(
+                json.dumps(auth_report, ensure_ascii=False, indent=2), encoding="utf-8")
+            activity.progress(activity.data["percent"], "Previews publicas verificadas",
+                              public_previews=auth_report["public_previews_downloaded"],
+                              public_previews_missing=auth_report["public_previews_missing"])
 
     partial = stop.is_set() or engine.limitations or engine.failed_urls
     status = "failed" if not engine.pages_done else "paused" if partial or not succeeded else "complete"
