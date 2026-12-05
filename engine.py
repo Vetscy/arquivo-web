@@ -15,6 +15,7 @@ from urllib.parse import quote, unquote, urldefrag, urljoin, urlparse, urlunpars
 
 from bs4 import BeautifulSoup
 from network import NetworkError, PublicHTTP, safe_component
+from javascript import discover_dependencies
 
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -164,7 +165,7 @@ class SiteDownloader:
                  render_js=False, fallback=False, opt_sitemap=True, opt_js=True, opt_maps=True,
                  maximo=True, site_wide=True, auto_wayback=True, log=print, stop=None, delay=0.08,
                  unlimited=False, progress=None,
-                 resume=False):
+                 resume=False, bundles=True, extra_urls=None, settle_ms=2500):
         self.resume = bool(resume)
         self.unlimited = bool(unlimited)
         if self.unlimited or not max_pages:
@@ -198,6 +199,17 @@ class SiteDownloader:
         self.stop = stop or threading.Event()
         self.delay = delay
         self.root_host = self._strip(p.netloc)
+        self.bundles = bool(bundles)
+        self.extra_urls = list(dict.fromkeys(normalize_url(value) for value in (extra_urls or [])))
+        self.page_hosts = {self.root_host, *(self._strip(urlparse(value).netloc) for value in self.extra_urls)}
+        self.settle_ms = max(1000, min(int(settle_ms), 15000))
+        self.dependencies = set()
+        self.dependency_queue = deque()  # imports/chunks confirmados têm prioridade entre páginas
+        self.scanned_scripts = set()
+        self.script_documents = {}
+        self.external_pages = set()
+        self.browser_errors = set()
+        self.dependency_limit = 20000
         self.session = PublicHTTP(self.stop)
         self.session.headers.update({"User-Agent": UA, "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"})
         self.assets = {}          # url -> caminho local (ou None se falhou)
@@ -206,8 +218,10 @@ class SiteDownloader:
         self._lock = threading.Lock()  # protege self.assets/self.written/contadores quando baixa em paralelo
         self.planned = set()      # páginas planejadas (chave = caminho local)
         self.extra = []           # arquivos extras a baixar (sitemap / CDX / WordPress)
+        self.priority_assets = []  # recursos de previa descobertos em sessao isolada, baixados anonimamente
         self.limitations = set()
         self.observed = {}  # URL de GET vista no navegador -> arquivo que existe no ZIP
+        self.page_files = {}  # páginas HTML salvas, separadas das respostas de recursos
         self.pending_responses = {}
         self.pending_bytes = 0
         self.captured = set()     # URLs vistas pelo navegador (Playwright)
@@ -256,6 +270,10 @@ class SiteDownloader:
 
     def same_site(self, host):
         return self._strip(host) == self.root_host
+
+    def page_allowed(self, host):
+        """Só navega no domínio inicial e nos domínios informados explicitamente."""
+        return self._strip(host) in self.page_hosts
 
     def _ukey(self, url):
         p = urlparse(url)
@@ -310,7 +328,8 @@ class SiteDownloader:
             with self._lock:
                 previous = os.path.getsize(dest) if os.path.isfile(dest) else 0
                 delta = len(data) - previous
-                if self.disk_bytes + delta > self.disk_limit and local != "_relatorio.txt":
+                diagnostic = local in {"_relatorio.txt", "_arquivo_web/cobertura.json"} and len(data) <= 4 * 1024 ** 2
+                if self.disk_bytes + delta > self.disk_limit and not diagnostic:
                     self.stop.set()
                     self.log("Limite de armazenamento do pacote atingido.")
                     return False
@@ -419,6 +438,7 @@ class SiteDownloader:
     # ------------------------------------------------------------------ assets
     def asset(self, url, hint=None, quiet=False, guess=False):
         url = urldefrag(url)[0]
+        resumed = None
         with self._lock:
             if url in self.assets:
                 return self.assets[url]
@@ -432,8 +452,13 @@ class SiteDownloader:
                     self.assets[url] = local
                     self.written.add(local)
                     self.resumed_skipped += 1
-                    return local
+                    resumed = local
             self.assets[url] = local  # marca antes para evitar loops (dentro do lock: evita 2 threads baixando o mesmo arquivo)
+        if resumed:
+            # Retomar uma captura antiga também precisa descobrir chunks que ela deixou de baixar.
+            if self.bundles and resumed.lower().endswith((".js", ".mjs")):
+                self.discover_script_dependencies(Path(self.out, resumed).read_text(encoding="utf-8", errors="replace"), url)
+            return resumed
         r = self.pending_responses.pop(url, None)
         if r is not None:
             self.pending_bytes -= len(r.content)
@@ -486,6 +511,8 @@ class SiteDownloader:
         name = posixpath.basename(local).lower()
         if is_js:
             text = decode(r)
+            if self.bundles:
+                self.discover_script_dependencies(text, url)
             if self.opt_js:
                 self.discover_in_js(text, url)
             if re.search(r"`https?://[^`\s]+/[^`\s]*\$\{", text):
@@ -555,6 +582,66 @@ class SiteDownloader:
 
     # ------------------------------------------------------------------ cavando em JS / HTML / maps
 
+    def discover_script_dependencies(self, text, script_url, document_url=None):
+        """Enfileira imports e chunks declarados sem executar o JavaScript baixado."""
+        document_url = document_url or self.script_documents.get(script_url)
+        scan_key = (script_url, document_url)
+        with self._lock:
+            if scan_key in self.scanned_scripts:
+                return
+            self.scanned_scripts.add(scan_key)
+        warnings = []
+        for url in discover_dependencies(text, script_url, warnings=warnings, document_url=document_url):
+            if self.stop.is_set():
+                break
+            if any(host in url for host in IGNORE_HOSTS) or TRAP_RE.search(url):
+                continue
+            with self._lock:
+                if url in self.dependencies:
+                    continue
+                if len(self.dependencies) >= self.dependency_limit:
+                    self.limitations.add("O limite de dependências JavaScript foi atingido.")
+                    break
+                self.dependencies.add(url)
+                if document_url:
+                    self.script_documents.setdefault(url, document_url)
+                if self.assets.get(url) is None:
+                    # Uma tentativa especulativa anterior não esgota a referência agora confirmada.
+                    self.assets.pop(url, None)
+                    self.extra.append(url)
+                    self.dependency_queue.append(url)
+        for warning in warnings:
+            self.limitations.add(f"Dependência dinâmica não resolvida: {warning} ({script_url})")
+
+    def fetch_declared_dependencies(self, max_downloads=64):
+        """Consome um lote limitado de referências confirmadas antes da próxima página.
+
+        A fila separada impede que imports/chunks aguardem todo o sitemap. O
+        limite por lote mantém páginas progredindo mesmo em grafos grandes; o
+        limite global de descoberta, o orçamento de disco e a parada continuam
+        sendo aplicados. Não promove URLs especulativas de ``extra``.
+        """
+        attempted = 0
+        while attempted < max_downloads and not self.stop.is_set():
+            with self._lock:
+                if not self.dependency_queue:
+                    break
+                url = self.dependency_queue.popleft()
+                if url in self.assets:
+                    # Já salvo, tentado ou em andamento no pool de extras.
+                    continue
+            attempted += 1
+            try:
+                self.asset(url, quiet=True)
+            except Exception as exc:
+                # Uma dependência inválida não impede salvar as demais páginas.
+                with self._lock:
+                    self.assets[url] = None
+                    self.failed_urls.append(url)
+                detail = str(exc).splitlines()
+                self.log(f"  Erro em dependência declarada: {(detail[0] if detail else type(exc).__name__)[:160]}")
+        return attempted
+
 
     def discover_in_js(self, text, js_url, depth=0):
         """Procura caminhos de arquivos, URLs do site e rotas dentro de JS/HTML e tenta baixar."""
@@ -576,6 +663,8 @@ class SiteDownloader:
                 c = urldefrag(c)[0]
                 if urlparse(c).scheme not in ("http", "https") or any(h in c for h in IGNORE_HOSTS):
                     continue
+                if c in self.dependencies:
+                    continue  # A fila declarada preserva erros reais e recuperação pelo Wayback.
                 if c in self.assets:
                     if self.assets[c]:
                         break
@@ -771,12 +860,16 @@ class SiteDownloader:
 
     def route_browser(self, route):
         request = route.request
+        if any(host in request.url for host in IGNORE_HOSTS):
+            return route.abort()
         if request.method not in ("GET", "HEAD"):
             self.limitations.add("O aplicativo utiliza operações de servidor além de GET/HEAD: " + urlparse(request.url).netloc)
             return route.abort()
         if self.stop.is_set() or TRAP_RE.search(request.url):
             return route.abort()
-        if request.resource_type == "document" and not self.same_site(urlparse(request.url).netloc):
+        if request.resource_type == "document" and not self.page_allowed(urlparse(request.url).netloc):
+            if len(self.external_pages) < 200:
+                self.external_pages.add(request.url)
             return route.abort()
         try:
             response = self.session.get(request.url, timeout=12, follow=False, method=request.method)
@@ -806,7 +899,7 @@ class SiteDownloader:
             self.pw_page.goto(target, wait_until="load", timeout=20000)
         except Exception:
             self.pw_page.goto(target, wait_until="domcontentloaded", timeout=20000)
-        self.pw_page.wait_for_timeout(600)
+        self.pw_page.wait_for_timeout(self.settle_ms)
         self.pw_page.evaluate(
             "async()=>{for(let y=0;y<Math.min(document.body.scrollHeight,7200);y+=600){window.scrollTo(0,y);"
             "await new Promise(r=>setTimeout(r,120));}window.scrollTo(0,0)}")
@@ -839,11 +932,15 @@ class SiteDownloader:
         r = self.fetch(url)
         plain = None
         if r is not None:
+            if not self.wayback and not self.page_allowed(urlparse(r.url).netloc):
+                self.external_pages.add(r.url)
+                self.limitations.add("Redirecionamento para página fora do escopo: " + r.url)
+                return None
             text = decode(r)
             if "html" not in r.headers.get("content-type", "").lower() and not text.lstrip().startswith("<"):
                 self.log(f"  (ignorado, não é HTML) {url}")
                 return None
-            final = r.url if (not self.wayback and self.same_site(urlparse(r.url).netloc)) else url
+            final = r.url if (not self.wayback and self.page_allowed(urlparse(r.url).netloc)) else url
             plain = (text, final)
         if self.pw_page is not None and ((plain is not None and (self.force_render or self._needs_render(plain[0])))
                                          or (plain is None and self.force_render)):
@@ -860,13 +957,13 @@ class SiteDownloader:
             self.write(cache, json.dumps({"url": url, "html": plain[0], "base": plain[1]}, ensure_ascii=False).encode())
         return plain
 
-    def plan_page(self, url, depth, todo):
+    def plan_page(self, url, depth, todo, preserve_fragment=False):
         """Registra uma página para download se couber nos limites. Retorna True se será baixada."""
-        url = self.clean_url(urldefrag(url)[0])
+        url = self.clean_url(url if preserve_fragment else urldefrag(url)[0])
         parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https") or not self.same_site(parsed.netloc):
+        if parsed.scheme not in ("http", "https") or not self.page_allowed(parsed.netloc):
             return False
-        key = self.local_path(url, True)
+        key = (self.local_path(url, True), parsed.fragment if preserve_fragment else "")
         if key in self.planned:
             return True
         if TRAP_RE.search(url):   # logout, adicionar ao carrinho, filtros infinitos...
@@ -892,7 +989,12 @@ class SiteDownloader:
             return
         absu = urljoin(base, href)
         pu = urlparse(absu)
-        if pu.scheme not in ("http", "https") or not self.same_site(pu.netloc):
+        if pu.scheme not in ("http", "https"):
+            return
+        if not self.page_allowed(pu.netloc):
+            if is_page_ext(posixpath.splitext(unquote(pu.path))[1].lower()):
+                if len(self.external_pages) < 200 and not any(host in absu for host in IGNORE_HOSTS):
+                    self.external_pages.add(urldefrag(absu)[0])
             return
         ext = posixpath.splitext(unquote(pu.path))[1].lower()
         frag = f"#{pu.fragment}" if pu.fragment else ""
@@ -1057,6 +1159,18 @@ class SiteDownloader:
             if m.get("charset") or he in ("content-type", "content-security-policy"):
                 m.decompose()
 
+        if self.bundles:
+            for index, tag in enumerate(soup.find_all("script")):
+                if tag.get("src"):
+                    script_url = urljoin(base, tag["src"])
+                    self.script_documents.setdefault(script_url, base)
+                    cached = self.assets.get(script_url)
+                    if cached and cached in self.written:
+                        self.discover_script_dependencies(
+                            Path(self.out, cached).read_text(encoding="utf-8", errors="replace"), script_url, base)
+                elif (tag.get("type") or "").lower() in ("", "module", "text/javascript", "application/javascript"):
+                    self.discover_script_dependencies(tag.string or "", base + f"#inline-{index}", base)
+
         self.localize_modules(soup, base, local)
         if self.opt_js:  # cava no HTML bruto: comentários, JSON-LD, onclick, strings...
             self.discover_in_js(html, base, depth)
@@ -1133,13 +1247,18 @@ class SiteDownloader:
 
         meta = soup.new_tag("meta", charset="utf-8")
         (soup.head.insert(0, meta) if soup.head else soup.insert(0, meta))
-        if self.render_js and not self.wayback:
+        if self.render_js or self.bundles or self.extra_urls:
             hook = soup.new_tag("script", src="/_arquivo_web_replay.js")
             hook["data-source"] = final or url
             (soup.head or soup).insert(0, hook)
         if self.write(local, soup.decode().encode("utf-8")):
             self.written.add(local)
             self.pages_done += 1
+            self.observed[urldefrag(url)[0]] = local
+            self.page_files[url] = local
+            if final:
+                self.observed[urldefrag(final)[0]] = local
+                self.page_files[final] = local
 
     def fetch_captured(self):
         """Baixa tudo que o navegador viu (APIs, chunks JS, fontes, lazy-load)."""
@@ -1164,6 +1283,16 @@ class SiteDownloader:
         if self.stop.is_set():
             self.write_report()
             return False
+        if self.priority_assets:
+            self.log("Verificando %d candidatos de previa por GET sem autenticacao." % len(self.priority_assets))
+            # Bounded concurrency, with cancellation honored before dispatching each batch.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                for offset in range(0, len(self.priority_assets), 16):
+                    if self.stop.is_set():
+                        break
+                    batch = self.priority_assets[offset:offset + 16]
+                    for _ in pool.map(lambda url: self.asset(url, quiet=True), batch):
+                        pass
         if self.maximo:
             self.log("Descoberta ampliada ativada para recursos públicos referenciados.")
         self.log(f"Começando pela página solicitada: {self.page_url}")
@@ -1204,6 +1333,10 @@ class SiteDownloader:
                 context.route("**/*", self.route_browser)
                 context.route_web_socket("**/*", lambda socket: socket.close())
                 self.pw_page = context.new_page()
+                def record_browser_error(error):
+                    if len(self.browser_errors) < 100:
+                        self.browser_errors.add(str(error).splitlines()[0][:300])
+                self.pw_page.on("pageerror", record_browser_error)
 
                 self.log("Chromium ativado para carregar JavaScript e recursos públicos das páginas.")
             except Exception as e:
@@ -1212,7 +1345,9 @@ class SiteDownloader:
 
         todo = deque()
         self.todo_ref = todo
-        self.plan_page(self.page_url, 0, todo)
+        self.plan_page(self.page_url, 0, todo, preserve_fragment=True)
+        for extra_url in self.extra_urls:
+            self.plan_page(extra_url, 0, todo, preserve_fragment=True)
         if self.page_url != self.start:
             self.plan_page(self.start, 0, todo)
         first_done = False
@@ -1228,8 +1363,9 @@ class SiteDownloader:
                 self.discover_cdx(todo)
             self._prog("prep", 5, 5, "Começando as páginas")
 
-            # Um laço só: páginas primeiro; arquivos extras quando a fila esvazia. Se um extra (JS...) revelar
-            # páginas novas, elas voltam para a fila e são baixadas também (nada fica esquecido em "fila").
+            # Imports/chunks declarados recebem um lote antes de cada página.
+            # Outros extras aguardam o fim da fila de páginas; não promovemos
+            # toda a descoberta especulativa em detrimento das páginas pedidas.
             # Os extras são baixados em paralelo (várias conexões ao mesmo tempo) — é o que mais pesa em
             # velocidade, já que antes era um arquivo de cada vez, esperando a resposta pra só então pedir o próximo.
             EXTRA_WORKERS = 10
@@ -1237,6 +1373,13 @@ class SiteDownloader:
             extras_announced = False
             extra_inflight = {}
             while not self.stop.is_set():
+                # Não soma um download na thread principal aos dez workers ativos.
+                if not extra_inflight and self.fetch_declared_dependencies():
+                    finished = self.pages_done + self.pages_failed
+                    self._prog("paginas", finished, finished + len(todo),
+                               f"Recursos sob demanda · {len(self.written)} arquivos salvos")
+                if self.stop.is_set():
+                    break
                 if todo:
                     url, depth = todo.popleft()
                     finished = self.pages_done + self.pages_failed
@@ -1307,6 +1450,18 @@ class SiteDownloader:
 
 
     def write_report(self):
+        def saved(url):
+            path = self.assets.get(url) or self.observed.get(url)
+            return bool(path and path in self.written and (Path(self.out) / path).is_file())
+
+        missing_dependencies = sorted(url for url in self.dependencies if not saved(url))
+        if missing_dependencies:
+            self.limitations.add(f"Dependências JavaScript declaradas ausentes: {len(missing_dependencies)}.")
+        related_pages = sorted(url for url in self.external_pages
+                               if self._strip(urlparse(url).netloc).endswith("." + self.root_host))
+        if related_pages:
+            self.limitations.add("Há links para aplicativos em subdomínios fora do escopo. "
+                                 "Use Outros endereços do aplicativo para incluí-los.")
         counts = Counter()
         for f in self.written:
             ext = posixpath.splitext(f)[1].lower()
@@ -1316,19 +1471,34 @@ class SiteDownloader:
                     break
             else:
                 counts["Outros"] += 1
-        self.failed_urls = list(dict.fromkeys(self.failed_urls))
+        self.failed_urls = [url for url in dict.fromkeys(self.failed_urls) if not saved(url)]
         mode = "Wayback Machine " + (self.mode_note or "") + f" (cópia {self.snapshot})" if self.wayback else "site online"
         lines = ["RELATÓRIO DO DOWNLOAD", "=" * 40, f"Endereço solicitado: {self.page_url}", f"Origem: {self.start}", f"Modo: {mode}",
                  f"Páginas HTML baixadas: {self.pages_done}"]
         if self.limitations or self.failed_urls or self.stop.is_set():
             lines.append("Resultado: captura parcial.")
             lines.extend(sorted(self.limitations))
+        else:
+            lines.append("Resultado: recursos descobertos salvos; funcionamento integral não certificado.")
+        if self.extra_urls:
+            lines += ["Endereços adicionais incluídos no escopo:", *["  " + url for url in self.extra_urls]]
+        if self.dependencies:
+            lines.append(f"Dependências JavaScript declaradas: {len(self.dependencies)}; "
+                         f"salvas: {len(self.dependencies) - len(missing_dependencies)}; "
+                         f"ausentes: {len(missing_dependencies)}.")
+        if missing_dependencies:
+            lines += ["Arquivos declarados que ainda faltam:", *["  " + url for url in missing_dependencies[:100]]]
+        if related_pages:
+            lines += ["Aplicativos relacionados fora do escopo:", *["  " + url for url in related_pages[:40]]]
         if self.pages_failed:
             lines.append(f"Páginas que falharam: {self.pages_failed}")
         if self.skipped_traps:
             lines.append(f"Links de ação/filtro ignorados (sair, carrinho, ordenar...): {self.skipped_traps}")
         if self.rendered:
             lines.append(f"Páginas renderizadas no navegador real (SPA/JS): {self.rendered}")
+        if self.browser_errors:
+            lines += [f"Erros de JavaScript observados no navegador ({len(self.browser_errors)}):",
+                      *["  " + error for error in sorted(self.browser_errors)]]
         if self.from_wayback:
             lines.append(f"Arquivos/páginas que não existiam mais no site e vieram do Wayback: {self.from_wayback}")
         lines += ["", "Arquivos por tipo:"]
@@ -1339,14 +1509,43 @@ class SiteDownloader:
         lines += ["", "Tecnologias detectadas no front-end: " + (", ".join(sorted(self.techs)) or "nenhuma identificada")]
         lines += ["", "ATENÇÃO: o código do servidor (PHP, Python, Node, banco de dados, painel admin) NÃO é",
                   "entregue ao navegador e não pode ser baixado. Para recuperá-lo você precisa de backup,",
-                  "FTP/SSH, painel da hospedagem ou do repositório (GitHub etc.).", ""]
+                  "FTP/SSH, painel da hospedagem ou do repositório (GitHub etc.).",
+                  "Esta captura não autentica contas, não remove controles de acesso e não recria APIs.",
+                  "Arquivos sob demanda só podem ser salvos quando sua URL é observada ou deduzida de declarações públicas.",
+                  "Diagnóstico detalhado: _arquivo_web/cobertura.json.", ""]
         if self.failed_urls:
             lines.append(f"Falhas ({len(self.failed_urls)}):")
             lines += [f"  {u}" for u in self.failed_urls[:400]]
         self.write("_relatorio.txt", "\n".join(lines).encode("utf-8"))
+        coverage = {
+            "schema_version": 1,
+            "source": self.page_url,
+            "extra_urls": self.extra_urls,
+            "page_hosts": sorted(self.page_hosts),
+            "pages_saved": self.pages_done,
+            "files_saved": len(self.written),
+            "stopped": self.stop.is_set(),
+            "functionality_verified": False,
+            "declared_dependency_count": len(self.dependencies),
+            "missing_dependency_count": len(missing_dependencies),
+            "declared_dependencies": sorted(self.dependencies),
+            "missing_dependencies": missing_dependencies,
+            "external_pages_not_followed": sorted(self.external_pages),
+            "browser_errors": sorted(self.browser_errors),
+            "failed_urls": self.failed_urls,
+            "limitations": sorted(self.limitations),
+        }
+        diagnostic = json.dumps(coverage, ensure_ascii=False, indent=2).encode("utf-8")
+        if len(diagnostic) > 4 * 1024 ** 2:
+            coverage["details_truncated"] = True
+            for key, value in list(coverage.items()):
+                if isinstance(value, list):
+                    coverage[key] = value[:200]
+            diagnostic = json.dumps(coverage, ensure_ascii=False, indent=2).encode("utf-8")
+        self.write("_arquivo_web/cobertura.json", diagnostic)
 
         status = "Parcial" if self.stop.is_set() or self.limitations or self.failed_urls else "Concluído"
-        nfiles = len([f for f in self.written if not f.startswith("_")])
+        nfiles = len(self.written)
         self.log(f"\n{status}! {self.pages_done} páginas, {nfiles} arquivos, {len(self.failed_urls)} falhas.")
         if self.techs:
             self.log("Tecnologias detectadas: " + ", ".join(sorted(self.techs)))

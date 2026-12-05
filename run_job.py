@@ -14,7 +14,7 @@ import urllib.request
 import zipfile
 from collections import deque
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urldefrag, urlencode, urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 CAPTURE_NAME = "Arquivo Web"
@@ -135,7 +135,7 @@ class Progress:
 
 def validate(data):
     from engine import normalize_url
-    from network import public_url
+    from network import NetworkError, public_url
 
     if not isinstance(data, dict):
         raise ValueError("Informe as opções no formato JSON.")
@@ -143,7 +143,10 @@ def validate(data):
     if not isinstance(url, str) or not url.strip() or len(url) > 1500:
         raise ValueError("Informe o endereço do site.")
     url = normalize_url(url)
-    public_url(url)
+    try:
+        public_url(url)
+    except NetworkError as exc:
+        raise ValueError(str(exc)) from exc
     mode = data.get("mode", "auto")
     if mode not in {"auto", "live", "archive"}:
         raise ValueError("Modo de captura inválido.")
@@ -153,21 +156,55 @@ def validate(data):
             raise ValueError("Use o formato AAAAMMDD para a data.")
         datetime.datetime.strptime(snapshot, "%Y%m%d")
     result = {"url": url, "mode": mode, "snapshot": snapshot or ""}
-    for key, default in {"wide": True, "deep": True, "unlimited": False,
+    for key, default in {"wide": True, "deep": True, "unlimited": False, "bundles": True,
                          "render": mode != "archive", "demo": False, "fallback": False}.items():
         value = data.get(key, default)
         if not isinstance(value, bool):
             raise ValueError(f"Opção inválida: {key}.")
         result[key] = value
-    for key, default, minimum, maximum in (("pages", 100, 1, 1000000), ("depth", 12, 0, 1000)):
+    for key, default, minimum, maximum in (("pages", 100, 1, 1000000), ("depth", 12, 0, 1000),
+                                          ("settle_ms", 2500, 1000, 15000)):
         value = data.get(key, default)
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError(f"Informe {key} entre {minimum} e {maximum}.")
         result[key] = value
+    extra_urls = data.get("extra_urls", [])
+    if not isinstance(extra_urls, list) or len(extra_urls) > 10:
+        raise ValueError("Informe no máximo 10 endereços adicionais em extra_urls.")
+    result["extra_urls"] = []
+    for value in extra_urls:
+        if not isinstance(value, str) or not value.strip() or len(value) > 1500:
+            raise ValueError("Endereço adicional inválido.")
+        value = normalize_url(value)
+        try:
+            public_url(value)
+        except NetworkError as exc:
+            raise ValueError("Endereço adicional inválido: " + str(exc)) from exc
+        if value != url and value not in result["extra_urls"]:
+            result["extra_urls"].append(value)
     resume = data.get("resume", "")
     if not isinstance(resume, str) or (resume and not re.fullmatch(r"[1-9][0-9]{0,19}", resume)):
         raise ValueError("Número de execução anterior inválido.")
     result["resume"] = resume
+    catalog = data.get("public_catalog", False)
+    if not isinstance(catalog, bool):
+        raise ValueError("Opção inválida: public_catalog.")
+    if catalog:
+        if mode != "live" or urlsplit(url).hostname != "creativestar.store":
+            raise ValueError("public_catalog é específico do catálogo público CreativeStar em modo live.")
+        result["public_catalog"] = True
+    auth = data.get("ccleaf_auth", False)
+    if not isinstance(auth, bool):
+        raise ValueError("ccleaf_auth precisa ser booleano.")
+    if auth:
+        hosts = {"ccleaf.com", "app.ccleaf.com"}
+        if (mode != "live" or not result["render"] or result["fallback"]
+                or any(urlsplit(value).scheme != "https" or urlsplit(value).hostname not in hosts
+                       for value in [url, *result["extra_urls"]])):
+            raise ValueError("ccleaf_auth exige modo live, Chromium e URLs HTTPS do ccLeaf.")
+        if result["resume"]:
+            raise ValueError("Para a primeira captura autenticada, nao restaure outro pacote.")
+        result["ccleaf_auth"] = True
     return result
 
 
@@ -198,18 +235,73 @@ def restore(source, folder, url):
     return prior
 
 
+def rewrite_saved_frames(folder, observed, pages):
+    """Resolve iframes já presentes no HTML usando somente documentos salvos."""
+    from bs4 import BeautifulSoup
+
+    documents = {url: path for url, path in {**observed, **pages}.items()
+                 if path.lower().endswith((".html", ".htm"))}
+    sources = {}
+    for url, path in {**observed, **pages}.items():
+        if path.lower().endswith((".html", ".htm")):
+            sources[path] = url
+    for path, source in sources.items():
+        file = folder / path
+        try:
+            html = file.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if not re.search(r"<(?:iframe|frame)\b", html, re.I):
+            continue
+        soup = BeautifulSoup(html, "html.parser")
+        changed = False
+        for frame in soup.find_all(("iframe", "frame"), src=True):
+            try:
+                url, fragment = urldefrag(urljoin(source, frame["src"]))
+            except (ValueError, TypeError):
+                continue
+            target = documents.get(url)
+            if target:
+                frame["src"] = "/" + quote(target, safe="/") + ("#" + fragment if fragment else "")
+                changed = True
+        if changed:
+            file.write_text(str(soup), encoding="utf-8")
+
+
 def package(folder, result, job):
     folder.mkdir(parents=True, exist_ok=True)
     result.parent.mkdir(parents=True, exist_ok=True)
+
+    def existing(index):
+        valid = {}
+        root = folder.resolve()
+        for url, path in index.items() if isinstance(index, dict) else ():
+            if (not isinstance(url, str) or not isinstance(path, str) or not path or path.startswith("/")
+                    or len(path) > 4096 or "\\" in path or any(ord(char) < 32 for char in path)
+                    or any(part in {".", ".."} for part in path.split("/"))):
+                continue
+            try:
+                candidate = (root / path).resolve()
+                if candidate.is_relative_to(root) and candidate.is_file():
+                    valid[url] = path
+            except (OSError, ValueError):
+                continue
+        return valid
+
+    job = {**job, "observed": existing(job.get("observed", {})), "page_map": existing(job.get("page_map", {}))}
+    rewrite_saved_frames(folder, job["observed"], job["page_map"])
     metadata = folder / "_arquivo_web" / "captura.json"
     metadata.parent.mkdir(parents=True, exist_ok=True)
     metadata.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
-    if job.get("render") or job.get("observed"):
+    if job.get("render") or job.get("bundles") or job.get("extra_urls") or job.get("observed"):
         files = {url: "/" + quote(path, safe="/") for url, path in job.get("observed", {}).items()
                  if isinstance(path, str) and not path.startswith("/") and ".." not in path.split("/")}
+        pages = {url: "/" + quote(path, safe="/") for url, path in job["page_map"].items()
+                 if path.lower().endswith((".html", ".htm"))}
         script = (ROOT / "replay.js").read_text(encoding="utf-8")
         (folder / "_arquivo_web_replay.js").write_text(
-            script + "\nreplayCapturedResponses(" + json.dumps(files) + ", document.currentScript.dataset.source);",
+            script + "\nreplayCapturedResponses(" + json.dumps(files) + ", document.currentScript.dataset.source, "
+            + json.dumps(pages) + ");",
             encoding="utf-8")
     shutil.copyfile(ROOT / "offline_server.py", folder / "_servidor.py")
     (folder / "INICIAR_SITE.bat").write_bytes(
@@ -269,6 +361,44 @@ def capture(raw, folder, result, state, previous, time_limit):
     timer = threading.Timer(time_limit, time_up)
     timer.daemon = True
     timer.start()
+    catalog_meta = {"observed": dict((prior or {}).get("observed", {}))}
+    catalog_incomplete = False
+    if job.get("public_catalog"):
+        from capture_free_templates import collect_into
+        activity.progress(2, "Prioridade: templates gratuitos e recursos do catálogo público")
+        try:
+            catalog_report = collect_into(folder, catalog_meta, seconds=min(240, max(1, time_limit // 3)),
+                                          log=activity.log, stop=stop)
+            catalog_incomplete = bool(catalog_report.get("catalog_error") or catalog_report.get("deadline_reached")
+                                      or any(x.get("errors") for x in catalog_report.get("templates", []))
+                                      or any(x.get("error") for x in catalog_report.get("previews", [])))
+            activity.progress(4, "Catálogo público processado",
+                              free_manifests=catalog_report.get("manifests_available", 0),
+                              public_previews=catalog_report.get("previews_available", 0),
+                              catalog_error=catalog_report.get("catalog_error"))
+        except Exception as exc:
+            activity.log("Coleta prioritária incompleta: " + type(exc).__name__)
+            catalog_incomplete = True
+    auth_report = None
+    if job.get("ccleaf_auth"):
+        from ccleaf_discovery import collect
+        activity.progress(1, "Autenticando e descobrindo catalogo ccLeaf")
+        auth_report = collect(stop, activity.log, seconds=min(720, max(1, time_limit // 3)))
+        activity.progress(4, "Descoberta ccLeaf concluida",
+                          authenticated=auth_report["authenticated"],
+                          animations_found=len(auth_report["editors"]),
+                          editors_inspected=auth_report["editors_inspected"],
+                          preview_candidates=len(auth_report["preview_candidates"]))
+        if not auth_report["authenticated"]:
+            activity.log("Login nao confirmado; nenhuma captura autenticada sera alegada.")
+            catalog_incomplete = True
+        elif auth_report["limitations"]:
+            catalog_incomplete = True
+        # Preserve only sanitized discovery data; never archive session, HTML or API responses.
+        report_dir = folder / "_arquivo_web"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        (report_dir / "ccleaf_discovery.json").write_text(
+            json.dumps(auth_report, ensure_ascii=False, indent=2), encoding="utf-8")
     def report_progress(percent, note):
         activity.progress(percent, note, pages=engine.pages_done, files=len(engine.written),
                           failures=len(set(engine.failed_urls)))
@@ -280,16 +410,41 @@ def capture(raw, folder, result, state, previous, time_limit):
         auto_wayback=job["mode"] == "auto", wayback=job["mode"] == "archive" or bool(prior and prior.get("archived")),
         fallback=job["fallback"], snapshot=job["snapshot"] or (prior or {}).get("resolved_snapshot", ""),
         render_js=job["render"], resume=bool(prior), log=activity.log, progress=report_progress, stop=stop,
+        bundles=job["bundles"], extra_urls=job["extra_urls"], settle_ms=job["settle_ms"],
     )
+    if auth_report is not None:
+        engine.priority_assets = auth_report["preview_candidates"]
+        engine.limitations.add("ccLeaf: login usado apenas para descoberta; downloads independentes sem credenciais.")
+        for note in auth_report["limitations"]:
+            engine.limitations.add(note)
+        if not auth_report["authenticated"]:
+            engine.limitations.add("ccLeaf: autenticacao nao confirmada.")
     succeeded = False
     try:
-        succeeded = engine.run()
+        if auth_report is None or auth_report["authenticated"]:
+            succeeded = engine.run()
+        else:
+            stop.set()
+            activity.log("Captura interrompida antes da coleta: autenticacao nao confirmada.")
     except Exception as exc:
         activity.log(f"A captura foi interrompida por um erro: {type(exc).__name__}: {exc}")
+        engine.limitations.add("A execução foi interrompida por um erro: " + type(exc).__name__)
         if engine.pages_done:
             stop.set()
     finally:
         timer.cancel()
+        # A cópia parcial também precisa informar por que parou, mesmo se run() falhar antes do finally.
+        engine.write_report()
+        if auth_report is not None:
+            candidates = auth_report["preview_candidates"]
+            auth_report["public_previews_downloaded"] = sum(
+                bool(engine.assets.get(url) and engine.assets[url] in engine.written) for url in candidates)
+            auth_report["public_previews_missing"] = len(candidates) - auth_report["public_previews_downloaded"]
+            (folder / "_arquivo_web" / "ccleaf_discovery.json").write_text(
+                json.dumps(auth_report, ensure_ascii=False, indent=2), encoding="utf-8")
+            activity.progress(activity.data["percent"], "Previews publicas verificadas",
+                              public_previews=auth_report["public_previews_downloaded"],
+                              public_previews_missing=auth_report["public_previews_missing"])
 
     partial = stop.is_set() or engine.limitations or engine.failed_urls
     status = "failed" if not engine.pages_done else "paused" if partial or not succeeded else "complete"
@@ -297,11 +452,24 @@ def capture(raw, folder, result, state, previous, time_limit):
     try:
         activity.progress(98, "Compactando a cópia")
         entry = engine.local_path(engine.clean_url(engine.page_url), page=True)
+        entry_fragment = urlsplit(engine.page_url).fragment
         observed = dict((prior or {}).get("observed", {}))
         observed.update({url: path for url, path in engine.assets.items() if path in engine.written})
         observed.update(engine.observed)
+        page_map = dict((prior or {}).get("page_map", {}))
+        page_map.update(engine.page_files)
+        if entry not in engine.written:
+            for page_url, path in page_map.items():
+                if path in engine.written:
+                    entry, entry_fragment = path, urlsplit(page_url).fragment
+                    break
         job_meta = {**job, "archived": engine.wayback, "resolved_snapshot": engine.snapshot,
-                    "entry": entry if entry in engine.written else "index.html", "observed": observed}
+                    "entry": entry if entry in engine.written else "index.html", "observed": observed,
+                    "entry_fragment": entry_fragment, "page_map": page_map}
+        if catalog_incomplete and status != "failed":
+            status = "paused"
+        # Preserve the prioritized public resources even when the page crawler times out.
+        observed.update(catalog_meta["observed"])
         package(folder, result, job_meta)
     finally:
         activity.done.set()

@@ -120,8 +120,13 @@ class PublicHTTP:
             self.thread.session = session
         return self.thread.session
 
-    def get(self, url, *, params=None, timeout=15, method="GET", follow=True):
+    def get(self, url, *, params=None, timeout=15, method="GET", follow=True, request_headers=None, body=None):
         session = self.session()
+        # Credenciais de uma requisicao isolada nunca seguem redirecionamentos.
+        if request_headers is not None or body is not None:
+            if follow:
+                raise NetworkError("Requisicao com sessao exige redirecionamento manual.")
+        headers = {**self.headers, **(request_headers or {})}
         deadline = time.monotonic() + min(max(timeout, 10), 40)
         for _ in range(9):
             if self.stop.is_set():
@@ -129,7 +134,7 @@ class PublicHTTP:
             public_url(url)
             session.cookies.clear()
             try:
-                with session.request(method, url, params=params, headers=self.headers,
+                with session.request(method, url, params=params, headers=headers, data=body,
                                      timeout=(5, min(timeout, 12)), allow_redirects=False,
                                      stream=True) as response:
                     if follow and response.is_redirect:

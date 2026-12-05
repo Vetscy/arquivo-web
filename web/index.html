@@ -29,8 +29,8 @@
       <section class="hero" aria-labelledby="hero-title">
         <div class="hero-content">
           <p class="hero-tag"><span aria-hidden="true"></span> GitHub Actions</p>
-          <h1 id="hero-title">Um site inteiro.<br><em>Em um único ZIP.</em></h1>
-          <p>Capture páginas, imagens e outros recursos na nuvem. Baixe a cópia pronta para abrir offline.</p>
+          <h1 id="hero-title">Seu site em arquivo.<br><em>Em um único ZIP.</em></h1>
+          <p>Capture páginas e arquivos públicos na nuvem. Baixe a cópia e veja no relatório o que ficou disponível offline.</p>
         </div>
         <div class="hero-art" aria-hidden="true">
           <div class="orbit orbit-large"></div><div class="orbit orbit-small"></div>
@@ -71,7 +71,18 @@
               <div class="options-body">
                 <label class="toggle"><input type="checkbox" id="wide" checked><span><b>Partir da raiz do domínio</b><small>Inclui a página informada na fila.</small></span></label>
                 <label class="toggle"><input type="checkbox" id="deep" checked><span><b>Descoberta ampliada</b><small>Sitemaps, feeds, WordPress público e recursos referenciados no código.</small></span></label>
+                <label class="toggle"><input type="checkbox" id="bundles" checked><span><b>Capturar arquivos carregados sob demanda</b><small>Procura módulos JavaScript e recursos indicados pelo aplicativo, mesmo quando não carregam na primeira tela.</small></span></label>
                 <label class="toggle"><input type="checkbox" id="render" checked><span><b>Renderizar com Chromium</b><small>Útil quando o conteúdo aparece depois que o JavaScript roda.</small></span></label>
+                <div>
+                  <label class="field-label" for="settle-ms">Espera após abrir cada página <span>(milissegundos)</span></label>
+                  <input class="plain-input" type="number" id="settle-ms" min="1000" max="15000" step="1" value="2500" aria-describedby="settle-guidance">
+                  <p class="field-note" id="settle-guidance">De 1.000 a 15.000 ms. Dê mais tempo a páginas que carregam devagar; isso reduz a quantidade de páginas capturadas no tempo disponível.</p>
+                </div>
+                <div>
+                  <label class="field-label" for="extra-urls">Outros endereços do aplicativo <span>(opcional)</span></label>
+                  <textarea class="plain-input" id="extra-urls" rows="3" maxlength="15010" spellcheck="false" autocapitalize="none" placeholder="https://app.exemplo.com.br/&#10;https://editor.exemplo.com.br/" aria-describedby="extra-urls-guidance"></textarea>
+                  <p class="field-note" id="extra-urls-guidance">Até 10 URLs públicas, uma por linha. Inclua o endereço do editor quando ele abre em outro domínio ou subdomínio. Esses endereços usam os mesmos limites da captura.</p>
+                </div>
                 <label class="toggle"><input type="checkbox" id="fallback"><span><b>Recuperar recursos pelo Wayback</b><small>Consulta o arquivo quando um recurso público está indisponível.</small></span></label>
                 <label class="toggle"><input type="checkbox" id="unlimited"><span><b>Usar todo o tempo disponível no runner</b><small>Amplia a fila de páginas e a profundidade.</small></span></label>
                 <div class="limits">
@@ -81,6 +92,7 @@
                 <label class="toggle"><input type="checkbox" id="demo"><span><b>Incluir demonstração de sessão offline</b><small>Adiciona uma página independente com perfis fictícios.</small></span></label>
               </div>
             </details>
+            <p class="field-note">A captura lê arquivos públicos com GET/HEAD. Não faz login nem copia o backend, o banco de dados ou funções que dependem do servidor original.</p>
             <p class="notice notice-error" id="form-error" role="alert" hidden></p>
             <button class="button button-primary start-button" type="submit" id="start"><span class="play" aria-hidden="true"></span><span id="start-label">Continuar pelo GitHub</span></button>
           </form>
@@ -163,6 +175,7 @@
       <li>Quando a execução terminar, abra o resultado no GitHub e baixe <b>site.zip</b>. Para iniciar e acompanhar capturas diretamente nesta página, você também pode usar <b>Conectar GitHub</b> com um token.</li>
       <li>Extraia <code>site.zip</code>. Abra <code>INICIAR_SITE.bat</code> no Windows ou rode <code>sh INICIAR_SITE.sh</code> no macOS ou Linux, com Python 3 instalado.</li>
     </ol>
+    <p class="field-note">Se o editor abre em outro endereço, inclua-o em <b>Opções avançadas → Outros endereços do aplicativo</b>. Mantenha <b>Capturar arquivos carregados sob demanda</b> ativado para ampliar a descoberta do front-end. Isso não recupera código do backend nem dá acesso a conteúdo protegido por login ou pagamento.</p>
     <p class="field-note">O artefato fica disponível por até 14 dias. O GitHub pode pedir que você entre na sua conta antes de baixar.</p>
   </dialog>
 </body>
