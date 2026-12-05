@@ -15,10 +15,12 @@ STATIC = {"ccleaf.com", APP, "cdn.ccleaf.com", "assets.ccleaf.com", "storage.goo
 MEDIA = re.compile(r"\.(?:mp4|webm|mov|gif|png|jpe?g|webp|svg|avif|mp3|wav|ogg|m4a)$", re.I)
 EDITOR = re.compile(r"/animations/[0-9]+(?:/[a-z0-9-]+)?/?$", re.I)
 SENSITIVE = re.compile(r"(?:auth|login|account|profile|avatar|private|token|password|subscription|checkout|payment|export|render|user)[/_-]", re.I)
-AUTH_PATH = re.compile(r"(?:^|/)(?:auth|authentication|login|log-in|signin|sign-in|token|session|sessions)(?:/|$)", re.I)
+AUTH_PATH = re.compile(r"/(?:login|log-in|signin|sign-in|authenticate|authentication|auth|session|sessions|token)/?$", re.I)
+AUTH_MUTATION = re.compile(r"/(?:register|signup|sign-up|reset|forgot|verify|delete|logout|signout|refresh|purchase|checkout|trial)(?:/|$)", re.I)
 HEADERS = {"accept", "accept-language", "content-type", "origin", "referer", "user-agent",
            "authorization", "cookie", "x-csrf-token", "x-xsrf-token", "x-requested-with",
-           "access-control-request-method", "access-control-request-headers"}
+           "access-control-request-method", "access-control-request-headers",
+           "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user"}
 PRIVATE_HEADERS = {"authorization", "cookie", "x-csrf-token", "x-xsrf-token"}
 
 
@@ -58,7 +60,8 @@ def request_allowed(url, method, resource, signing_in):
         if method in {"GET", "HEAD", "OPTIONS"}:
             # No operations that change account state, even if exposed as GET.
             return not re.search(r"/(?:logout|signout|checkout|subscribe|purchase|export|render|delete|trial)(?:/|$)", p.path, re.I)
-        return bool(signing_in and method == "POST" and p.hostname in TRUSTED and AUTH_PATH.search(p.path))
+        return bool(signing_in and method == "POST" and p.hostname in TRUSTED
+                    and AUTH_PATH.search(p.path) and not AUTH_MUTATION.search(p.path))
     except (NetworkError, ValueError, TypeError):
         return False
 
@@ -77,6 +80,10 @@ def collect(stop, log, seconds=540):
     deadline = time.monotonic() + max(1, seconds)
     links, media = set(), set()
     signing_in = True
+    stage = "inicializacao"
+    auth_statuses = []
+    blocked_posts = 0
+    route_errors = 0
     pw = browser = None
     http = PublicHTTP(stop)
 
@@ -84,24 +91,53 @@ def collect(stop, log, seconds=540):
         return not stop.is_set() and time.monotonic() < deadline
 
     def route_request(route):
+        nonlocal blocked_posts, route_errors
         request = route.request
         try:
             if not active() or not request_allowed(request.url, request.method, request.resource_type, signing_in):
+                if signing_in and request.method == "POST" and urlsplit(request.url).hostname in TRUSTED:
+                    blocked_posts += 1
                 return route.abort()
             p = urlsplit(request.url)
-            headers = {k: v for k, v in request.all_headers().items() if k.lower() in HEADERS}
+            headers = {k.lower(): v for k, v in request.all_headers().items() if k.lower() in HEADERS}
+            if request.method == "POST" and (urlsplit(request.frame.url).hostname != APP
+                    or headers.get("origin", "https://" + APP) != "https://" + APP):
+                blocked_posts += 1
+                return route.abort()
             if p.hostname not in TRUSTED:
                 headers = {k: v for k, v in headers.items() if k.lower() not in PRIVATE_HEADERS | {"referer", "origin"}}
             response = http.get(request.url, timeout=12, follow=False, method=request.method,
                                 request_headers=headers, body=request.post_data_buffer if request.method == "POST" else None)
             excluded = {"content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"}
             reply = {k: v for k, v in response.headers.items() if k.lower() not in excluded}
+            if signing_in and request.method == "POST":
+                auth_statuses.append(response.status_code)
+                log("ccLeaf: resposta do login HTTP %d." % response.status_code)
             if p.hostname in TRUSTED:
-                cookies = response.raw.headers.getlist("Set-Cookie")
-                if cookies:
-                    reply["set-cookie"] = "\n".join(cookies)
+                # Transfer only cookies actually issued by the trusted server.
+                # Do not serialize storage state or accept unrelated cookie domains.
+                for cookie in response.cookies:
+                    domain = (cookie.domain or p.hostname).lstrip(".").lower()
+                    if domain not in {"ccleaf.com", APP, API}:
+                        continue
+                    if p.hostname != domain and not p.hostname.endswith("." + domain):
+                        continue
+                    item = {"name": cookie.name, "value": cookie.value,
+                            "secure": bool(cookie.secure),
+                            "httpOnly": any(k.lower() == "httponly" for k in cookie._rest)}
+                    if cookie.domain_specified:
+                        item.update(domain=cookie.domain, path=cookie.path or "/")
+                    else:
+                        item.update(domain=p.hostname, path=cookie.path or "/")
+                    if cookie.expires is not None:
+                        item["expires"] = cookie.expires
+                    same_site = next((v for k, v in cookie._rest.items() if k.lower() == "samesite"), None)
+                    if isinstance(same_site, str) and same_site.lower() in {"strict", "lax", "none"}:
+                        item["sameSite"] = same_site.capitalize()
+                    context.add_cookies([item])
             route.fulfill(status=response.status_code, headers=reply, body=response.content)
         except Exception:
+            route_errors += 1
             try:
                 route.abort()
             except Exception:
@@ -146,29 +182,50 @@ def collect(stop, log, seconds=540):
         context.route("**/*", route_request)
         context.route_web_socket("**/*", lambda socket: socket.close())
         page = context.new_page()
-        goto(LOGIN)
+        stage = "abrir catalogo e localizar formulario"
+        log("ccLeaf: abrindo catalogo para localizar a entrada oficial.")
+        goto(CATALOG)
         if urlsplit(page.url).hostname != APP:
             raise RuntimeError("login origin")
-        email_field = page.locator('input[type="email"]:visible, input[name="email"]:visible, input[autocomplete="username"]:visible').first
+        # Follow the ordinary catalog redirect; try the known login page only if necessary.
+        if not visible_form():
+            try:
+                page.locator('input[type="password"]:visible').first.wait_for(state="visible", timeout=5000)
+            except Exception:
+                goto(LOGIN)
+        if urlsplit(page.url).hostname != APP:
+            raise RuntimeError("login origin")
+        stage = "localizar campos"
+        email_field = page.locator('input[type="email"]:visible, input[name="email"]:visible, input[autocomplete="username"]:visible, input[autocomplete="email"]:visible, input[placeholder*="email" i]:visible, input[name="username"]:visible').first
         password_field = page.locator('input[type="password"]:visible').first
-        email_field.wait_for(state="visible", timeout=15000)
-        password_field.wait_for(state="visible", timeout=15000)
+        email_field.wait_for(state="visible", timeout=20000)
+        password_field.wait_for(state="visible", timeout=20000)
+        log("ccLeaf: campos de login encontrados.")
+        stage = "preencher e enviar formulario"
         email_field.fill(email)
         password_field.fill(password)
-        submit = page.get_by_role("button", name=re.compile(r"^(?:log\s*in|sign\s*in|entrar|acessar|login|continue|continuar)$", re.I))
+        submit = page.get_by_role("button", name=re.compile(r"^(?:log\s*in|sign\s*in|entrar|acessar|login|continue|continuar)(?:\s*[!.])?$", re.I))
         if submit.count() and submit.first.is_visible():
             submit.first.click(timeout=10000)
+        elif page.locator('button[type="submit"]:visible, input[type="submit"]:visible').count():
+            page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first.click(timeout=10000)
         else:
             password_field.press("Enter", timeout=10000)
+        log("ccLeaf: formulario enviado; aguardando resposta.")
+        stage = "confirmar resposta de login"
         # Require a real transition away from the login form; never bypass MFA/CAPTCHA.
         until = min(deadline, time.monotonic() + 30)
         while active() and time.monotonic() < until:
             page.wait_for_timeout(1000)
+            if any(code in {401, 403, 429} for code in auth_statuses):
+                raise RuntimeError("login refused")
             if urlsplit(page.url).hostname == APP and not visible_form() and not re.search(r"/(?:login|sign-in|signin|auth)(?:/|$)", urlsplit(page.url).path, re.I):
                 break
         else:
             raise RuntimeError("login not confirmed")
         signing_in = False
+        stage = "abrir catalogo apos login"
+        log("ccLeaf: formulario deixou de aparecer; verificando acesso ao catalogo.")
         goto(CATALOG)
         until = min(deadline, time.monotonic() + 20)
         while active() and time.monotonic() < until:
@@ -183,7 +240,11 @@ def collect(stop, log, seconds=540):
         if not links:
             result["limitations"].append("Catalogo sem links de animacao observaveis; login nao confirmado.")
             return result
+        if not any(200 <= code < 400 for code in auth_statuses):
+            result["limitations"].append("Nao houve resposta HTTP de sucesso do login; autenticacao nao confirmada.")
+            return result
         result["authenticated"] = True
+        stage = "descoberta de animacoes"
         log("ccLeaf: login confirmado pelo catalogo com links visiveis.")
         unchanged = 0
         for _ in range(100):
@@ -233,8 +294,12 @@ def collect(stop, log, seconds=540):
             result["limitations"].append("Nem todos os editores descobertos foram inspecionados.")
     except Exception:
         # Exception messages can contain URLs or form details; never log them.
-        result["limitations"].append("Login/descoberta nao confirmados; verificar formulario, MFA ou acesso.")
+        result["limitations"].append("Falha na etapa: " + stage + ". Verificar formulario, MFA ou acesso.")
     finally:
+        result["diagnostics"] = {"stage": stage, "login_http_statuses": auth_statuses,
+                                 "blocked_login_posts": blocked_posts, "route_errors": route_errors}
+        log("ccLeaf: diagnostico: etapa=%s; HTTP=%s; POSTs bloqueados=%d; erros de transporte=%d." % (
+            stage, ",".join(map(str, auth_statuses)) or "nenhum", blocked_posts, route_errors))
         result["editors"] = sorted(links)
         result["preview_candidates"] = sorted(media) if result["authenticated"] else []
         if browser:

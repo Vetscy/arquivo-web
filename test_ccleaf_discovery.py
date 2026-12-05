@@ -23,6 +23,9 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(request_allowed("https://example.org/login", "POST", "fetch", True))
         self.assertFalse(request_allowed("https://app.ccleaf.com/logout", "GET", "document", False))
         self.assertFalse(request_allowed("http://app.ccleaf.com/login", "POST", "fetch", True))
+        self.assertTrue(request_allowed("https://api.ccleaf.com/api/v1/authenticate", "POST", "fetch", True))
+        self.assertFalse(request_allowed("https://api.ccleaf.com/api/v1/auth/register", "POST", "fetch", True))
+        self.assertFalse(request_allowed("https://api.ccleaf.com/api/v1/auth/reset/login", "POST", "fetch", True))
 
 
 if __name__ == "__main__":
