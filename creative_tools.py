@@ -1,4 +1,4 @@
-"""Bounded public UI capture for missing CreativeStar tools.
+"""Prioritized public UI capture for all 17 CreativeStar tools.
 
 No audio downloads, account API requests, credential forwarding or export operations.
 The Sound Effects catalog may be saved as HTML/JS, but its download policy remains
@@ -8,16 +8,40 @@ import re
 from urllib.parse import urlsplit
 
 ROOT = "https://creativestar.store"
+# The first entries are the highest priority. The 17 official tool landing
+# pages are represented exactly once; additional public supporting pages follow.
+TOOL_PAGES = {
+    "render_studio": ROOT + "/en/tools/minecraft-render-studio",
+    "photostar": ROOT + "/en/tools/photostar",
+    "sound_effects": ROOT + "/en/tools/sound-effects",
+    "youtube_preview": ROOT + "/en/tools/youtube-thumbnail-preview",
+    "thumbnail_tester": ROOT + "/en/tools/youtube-thumbnail-tester",
+    "mobs": ROOT + "/en/tools/minecraft-mobs",
+    "icons": ROOT + "/en/tools/minecraft-icons",
+    "armor_trims": ROOT + "/en/tools/minecraft-armor-trim-generator",
+    "skin_renders": ROOT + "/en/tools/skins",
+    "avatars": ROOT + "/en/tools/minecraft-avatar-maker",
+    "chibi": ROOT + "/en/tools/minecraft-chibi",
+    "totems": ROOT + "/en/tools/minecraft-totem-generator",
+    "nametags": ROOT + "/en/tools/minecraft-nametag-generator",
+    "youtube_downloader": ROOT + "/en/tools/youtube-thumbnail-downloader",
+    "comments": ROOT + "/en/tools/comment-generator",
+    "instagram_tags": ROOT + "/en/tools/instagram-tag-generator",
+    "instagram_location": ROOT + "/en/tools/instagram-location-generator",
+}
+RENDER_POSES = ROOT + "/en/tools/minecraft-render-studio/poses"
+PHOTO_EDITOR = "https://editor.creativestar.store/en/tools/thumbnail-editor"
 TARGETS = (
-    ROOT + "/en/tools/sound-effects",
-    ROOT + "/en/tools/youtube-thumbnail-preview",
-    ROOT + "/en/tools/youtube-thumbnail-tester",
+    TOOL_PAGES["render_studio"],
+    RENDER_POSES,
+    TOOL_PAGES["photostar"],
+    PHOTO_EDITOR,
+    *(url for key, url in TOOL_PAGES.items() if key not in {"render_studio", "photostar"}),
+    ROOT + "/en/tools",
+    ROOT + "/es/herramientas",
     ROOT + "/es/herramientas/efectos-de-sonido",
     ROOT + "/es/herramientas/vista-previa-miniatura-youtube",
     ROOT + "/es/herramientas/probar-miniaturas-youtube",
-    ROOT + "/en/tools",
-    ROOT + "/es/herramientas",
-    "https://editor.creativestar.store/en/tools/thumbnail-editor",
 )
 START = ROOT + "/en"
 PHOTO_WASM = "https://editor.creativestar.store/photocraft/photocraft-web_bg.wasm"

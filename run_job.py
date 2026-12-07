@@ -452,18 +452,37 @@ def capture(raw, folder, result, state, previous, time_limit):
         # A cópia parcial também precisa informar por que parou, mesmo se run() falhar antes do finally.
         engine.write_report()
         if job.get("creative_tools"):
-            from creative_tools import TARGETS, PHOTO_WASM
+            from creative_tools import TARGETS, TOOL_PAGES, PHOTO_WASM, RENDER_POSES, PHOTO_EDITOR
             coverage = {**(prior or {}).get("page_map", {}), **engine.page_files}
             saved_pages = {url: bool(coverage.get(url) and (folder / coverage[url]).is_file())
                            for url in TARGETS}
+            fresh_pages = {url: bool(engine.page_files.get(url) and
+                                     (folder / engine.page_files[url]).is_file()) for url in TARGETS}
             wasm = engine.assets.get(PHOTO_WASM) or (prior or {}).get("observed", {}).get(PHOTO_WASM)
-            report = {"pages": saved_pages, "wasm_present": bool(wasm and (folder / wasm).is_file()),
+            wasm_valid = False
+            if wasm and (folder / wasm).is_file():
+                with (folder / wasm).open("rb") as stream:
+                    wasm_valid = stream.read(4) == b"\x00asm"
+            tool_report = {name: {"url": url, "page_present": saved_pages[url],
+                                  "captured_this_run": fresh_pages[url],
+                                  "functional_test": "not_run"}
+                           for name, url in TOOL_PAGES.items()}
+            report = {"pages": saved_pages, "fresh_pages": fresh_pages, "tools": tool_report,
+                      "tools_present": sum(saved_pages[url] for url in TOOL_PAGES.values()),
+                      "tools_total": len(TOOL_PAGES), "wasm_present": wasm_valid,
+                      "render_studio": {"landing_present": saved_pages[TOOL_PAGES["render_studio"]],
+                                        "poses_present": saved_pages[RENDER_POSES],
+                                        "interactive_editor": "not_confirmed",
+                                        "access": "official_sign_in_or_membership_if_required"},
+                      "photostar": {"editor_page_present": saved_pages[PHOTO_EDITOR],
+                                    "wasm_valid": wasm_valid, "functional_test": "not_run"},
                       "audio_downloads": "not_attempted", "functional_tests": "not_run"}
             destination = folder / "_arquivo_web" / "creative_tools.json"
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-            activity.log("Complemento: %d/%d páginas públicas presentes; WASM: %s." %
-                         (sum(saved_pages.values()), len(saved_pages), report["wasm_present"]))
+            activity.log("Complemento: %d/%d ferramentas com página presente; %d/%d alvos públicos; WASM válido: %s." %
+                         (report["tools_present"], report["tools_total"], sum(saved_pages.values()),
+                          len(saved_pages), report["wasm_present"]))
         if auth_report is not None:
             candidates = auth_report["preview_candidates"]
             auth_report["public_previews_downloaded"] = sum(
