@@ -54,7 +54,12 @@ jobs:
           CAPTURE_URL: ${{ inputs.url }}
           CAPTURE_REQUEST: ${{ inputs.request || '{}' }}
           GH_TOKEN: ${{ github.token }}
-        run: python run_job.py capture
+          CAPTURE_EMAIL: ${{ fromJSON(inputs.request || '{}').ccleaf_auth == true && secrets.CAPTURE_EMAIL || '' }}
+          CAPTURE_PASSWORD: ${{ fromJSON(inputs.request || '{}').ccleaf_auth == true && secrets.CAPTURE_PASSWORD || '' }}
+        run: |
+          python -m py_compile network.py engine.py run_job.py ccleaf_discovery.py
+          python -m unittest test_ccleaf_discovery test_creative_tools
+          python run_job.py capture
       - name: Disponibilizar o ZIP
         id: artifact
         uses: actions/upload-artifact@v7
