@@ -205,6 +205,16 @@ def validate(data):
         if result["resume"]:
             raise ValueError("Para a primeira captura autenticada, nao restaure outro pacote.")
         result["ccleaf_auth"] = True
+    tools = data.get("creative_tools", False)
+    if not isinstance(tools, bool):
+        raise ValueError("creative_tools precisa ser booleano.")
+    if tools:
+        from creative_tools import START, TARGETS
+        if url != START or mode != "live" or auth or catalog:
+            raise ValueError("creative_tools exige https://creativestar.store/en em modo live, sem outros modos.")
+        result.update(creative_tools=True, wide=False, deep=False, unlimited=False,
+                      bundles=True, render=True, fallback=False, pages=len(TARGETS)+1,
+                      depth=0, extra_urls=list(TARGETS))
     return result
 
 
@@ -412,6 +422,12 @@ def capture(raw, folder, result, state, previous, time_limit):
         render_js=job["render"], resume=bool(prior), log=activity.log, progress=report_progress, stop=stop,
         bundles=job["bundles"], extra_urls=job["extra_urls"], settle_ms=job["settle_ms"],
     )
+    if job.get("creative_tools"):
+        from creative_tools import allowed, allowed_response, PHOTO_WASM
+        engine.resource_filter = allowed
+        engine.response_filter = allowed_response
+        engine.priority_assets = [PHOTO_WASM]
+        engine.limitations.add("Complemento de interfaces públicas: áudios e APIs de conta não foram coletados.")
     if auth_report is not None:
         engine.priority_assets = auth_report["preview_candidates"]
         engine.limitations.add("ccLeaf: login usado apenas para descoberta; downloads independentes sem credenciais.")
@@ -435,6 +451,19 @@ def capture(raw, folder, result, state, previous, time_limit):
         timer.cancel()
         # A cópia parcial também precisa informar por que parou, mesmo se run() falhar antes do finally.
         engine.write_report()
+        if job.get("creative_tools"):
+            from creative_tools import TARGETS, PHOTO_WASM
+            coverage = {**(prior or {}).get("page_map", {}), **engine.page_files}
+            saved_pages = {url: bool(coverage.get(url) and (folder / coverage[url]).is_file())
+                           for url in TARGETS}
+            wasm = engine.assets.get(PHOTO_WASM) or (prior or {}).get("observed", {}).get(PHOTO_WASM)
+            report = {"pages": saved_pages, "wasm_present": bool(wasm and (folder / wasm).is_file()),
+                      "audio_downloads": "not_attempted", "functional_tests": "not_run"}
+            destination = folder / "_arquivo_web" / "creative_tools.json"
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            activity.log("Complemento: %d/%d páginas públicas presentes; WASM: %s." %
+                         (sum(saved_pages.values()), len(saved_pages), report["wasm_present"]))
         if auth_report is not None:
             candidates = auth_report["preview_candidates"]
             auth_report["public_previews_downloaded"] = sum(

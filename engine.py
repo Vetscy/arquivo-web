@@ -218,7 +218,9 @@ class SiteDownloader:
         self._lock = threading.Lock()  # protege self.assets/self.written/contadores quando baixa em paralelo
         self.planned = set()      # páginas planejadas (chave = caminho local)
         self.extra = []           # arquivos extras a baixar (sitemap / CDX / WordPress)
-        self.priority_assets = []  # recursos de previa descobertos em sessao isolada, baixados anonimamente
+        self.priority_assets = []  # recursos publicos prioritarios
+        self.resource_filter = None
+        self.response_filter = None
         self.limitations = set()
         self.observed = {}  # URL de GET vista no navegador -> arquivo que existe no ZIP
         self.page_files = {}  # páginas HTML salvas, separadas das respostas de recursos
@@ -376,6 +378,8 @@ class SiteDownloader:
         return None
 
     def fetch(self, url, quiet=False, allow_fb=True):
+        if self.resource_filter and not self.resource_filter(url):
+            return None
         if self.stop.is_set() or TRAP_RE.search(url):
             return None
         key = self._ukey(url)
@@ -385,6 +389,8 @@ class SiteDownloader:
                 r = self._get(self._wb(url, self.cdx_ts[key]), True, url)
             return r
         r = self._get(url, quiet, url)
+        if r is not None and self.response_filter and not self.response_filter(r.headers.get("content-type", "")):
+            return None
         if r is None and self.fallback and allow_fb and not self.stop.is_set():
             r = self._get(self._wb(url, self.cdx_ts.get(key, "20991231")), True, url)
             if r is not None:
@@ -438,6 +444,8 @@ class SiteDownloader:
     # ------------------------------------------------------------------ assets
     def asset(self, url, hint=None, quiet=False, guess=False):
         url = urldefrag(url)[0]
+        if self.resource_filter and not self.resource_filter(url):
+            return None
         resumed = None
         with self._lock:
             if url in self.assets:
@@ -595,6 +603,8 @@ class SiteDownloader:
             if self.stop.is_set():
                 break
             if any(host in url for host in IGNORE_HOSTS) or TRAP_RE.search(url):
+                continue
+            if self.resource_filter and not self.resource_filter(url):
                 continue
             with self._lock:
                 if url in self.dependencies:
@@ -860,6 +870,8 @@ class SiteDownloader:
 
     def route_browser(self, route):
         request = route.request
+        if self.resource_filter and (request.resource_type == "media" or not self.resource_filter(request.url)):
+            return route.abort()
         if any(host in request.url for host in IGNORE_HOSTS):
             return route.abort()
         if request.method not in ("GET", "HEAD"):
@@ -875,6 +887,8 @@ class SiteDownloader:
             response = self.session.get(request.url, timeout=12, follow=False, method=request.method)
         except NetworkError:
             self.failed_urls.append(request.url)
+            return route.abort()
+        if self.response_filter and not self.response_filter(response.headers.get("content-type", "")):
             return route.abort()
         excluded = {"content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"}
         headers = {key: value for key, value in response.headers.items() if key.lower() not in excluded}

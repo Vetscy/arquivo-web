@@ -58,7 +58,7 @@ jobs:
           CAPTURE_PASSWORD: ${{ fromJSON(inputs.request || '{}').ccleaf_auth == true && secrets.CAPTURE_PASSWORD || '' }}
         run: |
           python -m py_compile network.py engine.py run_job.py ccleaf_discovery.py
-          python -m unittest test_ccleaf_discovery
+          python -m unittest test_ccleaf_discovery test_creative_tools
           python run_job.py capture
       - name: Disponibilizar o ZIP
         id: artifact
