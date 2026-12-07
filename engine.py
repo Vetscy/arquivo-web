@@ -221,6 +221,10 @@ class SiteDownloader:
         self.priority_assets = []  # recursos publicos prioritarios
         self.resource_filter = None
         self.response_filter = None
+        self.document_filter = None
+        self.prefer_server_html = False
+        self.runtime_requests = set()
+        self.runtime_failures = set()
         self.limitations = set()
         self.observed = {}  # URL de GET vista no navegador -> arquivo que existe no ZIP
         self.page_files = {}  # páginas HTML salvas, separadas das respostas de recursos
@@ -356,7 +360,8 @@ class SiteDownloader:
             if self.stop.is_set():
                 return None
             try:
-                r = self.session.get(target, timeout=30)
+                options = {"url_filter": self.resource_filter} if self.resource_filter else {}
+                r = self.session.get(target, timeout=30, **options)
                 if r.status_code == 200:
                     self.stop.wait(self.delay)
                     return r
@@ -389,7 +394,7 @@ class SiteDownloader:
                 r = self._get(self._wb(url, self.cdx_ts[key]), True, url)
             return r
         r = self._get(url, quiet, url)
-        if r is not None and self.response_filter and not self.response_filter(r.headers.get("content-type", "")):
+        if r is not None and self.response_filter and not self.response_filter(r.headers.get("content-type", ""), r.url):
             return None
         if r is None and self.fallback and allow_fb and not self.stop.is_set():
             r = self._get(self._wb(url, self.cdx_ts.get(key, "20991231")), True, url)
@@ -887,9 +892,20 @@ class SiteDownloader:
             response = self.session.get(request.url, timeout=12, follow=False, method=request.method)
         except NetworkError:
             self.failed_urls.append(request.url)
+            if self.resource_filter:
+                self.runtime_failures.add(request.url)
             return route.abort()
-        if self.response_filter and not self.response_filter(response.headers.get("content-type", "")):
-            return route.abort()
+        if self.resource_filter:
+            self.runtime_requests.add(request.url)
+            if response.is_redirect:
+                if not self.resource_filter(urljoin(request.url, response.headers.get("location", ""))):
+                    self.runtime_failures.add(request.url)
+                    return route.abort()
+            elif self.response_filter and not self.response_filter(response.headers.get("content-type", ""), request.url):
+                self.runtime_failures.add(request.url)
+                return route.abort()
+            if response.status_code >= 400:
+                self.runtime_failures.add(request.url)
         excluded = {"content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"}
         headers = {key: value for key, value in response.headers.items() if key.lower() not in excluded}
         resource = request.resource_type
@@ -956,17 +972,25 @@ class SiteDownloader:
                 return None
             final = r.url if (not self.wayback and self.page_allowed(urlparse(r.url).netloc)) else url
             plain = (text, final)
+        if plain and self.document_filter and not self.document_filter(plain[0]):
+            self.limitations.add("HTML de erro rejeitado: " + url)
+            plain = None
         if self.pw_page is not None and ((plain is not None and (self.force_render or self._needs_render(plain[0])))
                                          or (plain is None and self.force_render)):
             try:
                 rendered = self._render(url)
                 # Aplicações com módulos montam a interface ao iniciar. Reexecutar sobre
                 # o DOM já montado duplica controles e pode deixar a tela de carga presa.
-                if plain is None or not re.search(r"""<script\b[^>]*type\s*=\s*["']module["']""", plain[0], re.I):
+                if self.document_filter and not self.document_filter(rendered):
+                    self.limitations.add("DOM de erro rejeitado; HTML do servidor preservado quando válido: " + url)
+                    self.log("  DOM com erro rejeitado: " + url)
+                elif not (plain and self.prefer_server_html) and (plain is None or not re.search(r"""<script\b[^>]*type\s*=\s*["']module["']""", plain[0], re.I)):
                     plain = (rendered, self.pw_page.url)
             except Exception as exc:
                 self.limitations.add(f"Renderização incompleta: {url}")
                 self.log(f"  Navegador não renderizou esta página: {exc}")
+        if plain and self.document_filter and not self.document_filter(plain[0]):
+            return None
         if plain:
             self.write(cache, json.dumps({"url": url, "html": plain[0], "base": plain[1]}, ensure_ascii=False).encode())
         return plain
@@ -1485,7 +1509,7 @@ class SiteDownloader:
                     break
             else:
                 counts["Outros"] += 1
-        self.failed_urls = [url for url in dict.fromkeys(self.failed_urls) if not saved(url)]
+        self.failed_urls = [url for url in dict.fromkeys([*self.failed_urls, *sorted(self.runtime_failures)]) if not saved(url)]
         mode = "Wayback Machine " + (self.mode_note or "") + f" (cópia {self.snapshot})" if self.wayback else "site online"
         lines = ["RELATÓRIO DO DOWNLOAD", "=" * 40, f"Endereço solicitado: {self.page_url}", f"Origem: {self.start}", f"Modo: {mode}",
                  f"Páginas HTML baixadas: {self.pages_done}"]

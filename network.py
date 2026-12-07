@@ -120,7 +120,7 @@ class PublicHTTP:
             self.thread.session = session
         return self.thread.session
 
-    def get(self, url, *, params=None, timeout=15, method="GET", follow=True, request_headers=None, body=None):
+    def get(self, url, *, params=None, timeout=15, method="GET", follow=True, request_headers=None, body=None, url_filter=None):
         session = self.session()
         # Credenciais de uma requisicao isolada nunca seguem redirecionamentos.
         if request_headers is not None or body is not None:
@@ -132,6 +132,8 @@ class PublicHTTP:
             if self.stop.is_set():
                 break
             public_url(url)
+            if url_filter is not None and not url_filter(url):
+                raise NetworkError("Redirecionamento fora do escopo autorizado.")
             session.cookies.clear()
             try:
                 with session.request(method, url, params=params, headers=headers, data=body,

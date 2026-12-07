@@ -1,7 +1,8 @@
 import unittest
 
 from creative_tools import (START, TARGETS, TOOL_PAGES, RENDER_POSES, PHOTO_EDITOR,
-                            PHOTO_WASM, allowed, allowed_response)
+                            PHOTO_WASM, PHOTO_FRAME, PUBLIC_APIS, PUBLIC_SUPPORT, allowed, allowed_response,
+                            valid_document, wasm_inventory)
 from run_job import validate
 
 
@@ -22,6 +23,28 @@ class CreativeToolsTests(unittest.TestCase):
             TOOL_PAGES["thumbnail_tester"]))
         self.assertTrue(all(allowed(url) for url in TARGETS))
 
+    def test_encoded_next_chunks_and_public_apis(self):
+        self.assertTrue(allowed("https://creativestar.store/_next/static/chunks/app/%5Blocale%5D/tools/page.js?dpl=c0c2b398"))
+        self.assertFalse(allowed("https://creativestar.store/_next/static/%2e%2e/private/a.js"))
+        self.assertFalse(allowed("https://api.creativestar.store/api/auth/get-session"))
+        for url in PUBLIC_APIS:
+            self.assertTrue(allowed(url))
+            self.assertTrue(allowed_response("application/json", url))
+        self.assertTrue(allowed(PHOTO_FRAME))
+
+    def test_error_pages_and_versioned_wasm(self):
+        import tempfile
+        from pathlib import Path
+        self.assertFalse(valid_document('<html id="__next_error__"><body>Application error</body></html>'))
+        self.assertFalse(valid_document("<html><body>Application error: a client-side exception</body></html>"))
+        self.assertTrue(valid_document("<html><head><title>Editor</title></head><body><main>Editor</main></body></html>"))
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / "asset.wasm"
+            p.write_bytes(b"\x00asm" + b"example")
+            self.assertIn(PHOTO_WASM, wasm_inventory(directory, {PHOTO_WASM: p.name}))
+            p.write_bytes(b"<html>not wasm</html>")
+            self.assertFalse(wasm_inventory(directory, {PHOTO_WASM: p.name}))
+
     def test_audio_downloads_and_account_endpoints_excluded(self):
         for url in ("https://assets.creativestar.store/sfx/boom.mp3",
                     "https://creativestar.store/api/sounds/download",
@@ -39,8 +62,8 @@ class CreativeToolsTests(unittest.TestCase):
     def test_configuration_focused_even_with_broad_options(self):
         job = validate({"url": START, "mode": "live", "creative_tools": True,
                         "deep": True, "unlimited": True, "resume": "47308041649"})
-        self.assertEqual(job["extra_urls"], list(TARGETS))
-        self.assertEqual(job["pages"], len(TARGETS) + 1)
+        self.assertEqual(job["extra_urls"], list((*TARGETS, *PUBLIC_SUPPORT)))
+        self.assertEqual(job["pages"], len(TARGETS) + len(PUBLIC_SUPPORT) + 1)
         self.assertEqual(job["depth"], 0)
         self.assertFalse(job["unlimited"])
         self.assertFalse(job["deep"])
